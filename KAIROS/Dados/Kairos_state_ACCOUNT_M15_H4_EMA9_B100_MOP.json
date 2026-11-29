@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "account_login": 8093296,
+  "modo_dryrun": false,
+  "saldo_inicial_conta": 100000.00000000,
+  "saldo_base_simulacao": 100000.00000000,
+  "pico_equity": 108192.76000000,
+  "data_inicio_dia_conta": "2026.11.26",
+  "equity_inicio_dia_conta": 108130.56000000,
+  "BLOCK_TRADING_conta": false,
+  "motivo_bloqueio_conta": "",
+  "base_dia_conta": 108130.56000000,
+  "instancia_XAUUSD.h": "chart_12345",
+  "last_update_timestamp_XAUUSD.h": "2026.11.26 21:24:29",
+  "sim_owner_instance_id": "chart_12345"
+}

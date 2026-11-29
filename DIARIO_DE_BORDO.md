@@ -1,0 +1,69 @@
+# 📘 Diário de Bordo — Projeto Fallback
+**Data de Criação:** 29/11/2026
+**Status Atual:** Fase 0 — Preparação do Ambiente (Aguardando reinicialização do Windows)
+**Local:** Computador Haizen 5 (Windows, 20GB RAM, Internet)
+
+---
+
+## 🏷️ 1. Identidade do Projeto
+- **Nome do Projeto:** Projeto Fallback (Inspirado no mecanismo de troca automática de modelos de IA quando um falha).
+- **Piloto (Você):** SGUTIE
+- **Copiloto de IA (Eu):** NEXUS (O elo entre o SGUTIE e a tecnologia).
+- **Filosofia:** "No tempo certo (Kairos), colheremos. Até lá, o Fallback nos mantém em movimento."
+
+---
+
+## 🎯 2. Objetivo Geral
+Construir e reativar um **robô de trading automatizado** (iniciando com o projeto Kairos) capaz de operar no mercado financeiro. Utilizaremos **Inteligência Artificial gratuita e ilimitada** (via roteador local) como copiloto de programação e análise, eliminando a barreira dos limites de uso (erro 429) que paralisaram projetos anteriores.
+
+**Objetivos de Longo Prazo:**
+- Passar em uma Mesa Proprietária de Trader.
+- Estruturar o projeto ALPHA-BOT.
+- Consertar e utilizar a máquina AWS para rodar os robôs 24/7.
+
+---
+
+## 📜 3. A Linhagem dos Robôs (Histórico do SGUTIE)
+- **Visão:** (Histórico) - Parado.
+- **Sexta-Feira:** (Histórico) - Parado.
+- **Jarvis:** (Histórico) - Parado.
+- **Salomão:** Baseado em 1 Reis 3 (Sabedoria para julgar e discernir). Parado por limite de IA.
+- **Kairos:** Baseado em Gálatas 6:9 (O tempo oportuno, esperar a confirmação). Parado por limite de IA. **É o nosso primeiro alvo de reativação.**
+
+---
+
+## ⚙️ 4. A Stack Tecnológica (O que estamos usando)
+1.  **Docker Desktop:** A "Caixa Mágica" que vai rodar o roteador em segundo plano.
+2.  **WSL 2 / Virtual Machine Platform:** O motor do Windows necessário para o Docker funcionar.
+3.  **Node.js:** O "Botão de Ligar" para executar o roteador via comando `npx`.
+4.  **Free LLM API:** O "Cano Mágico" (roteador open source) que conecta o Claude Code a mais de 1.300 modelos grátis (Google, Mistral, OpenRouter).
+5.  **Claude Code:** O "Mecânico Robô" (interface de IA no terminal) que vai nos ajudar a programar.
+6.  **Python (Futuro):** A linguagem do robô de trader.
+7.  **CCXT (Futuro):** O telefone que liga para as corretoras.
+
+---
+
+## 🛠️ 5. Registro de Atividades (Marco Zero até Agora)
+
+| Data | Atividade | Status |
+|------|-----------|--------|
+| 29/11/2026 | Criação do conceito, nomes (Fallback/Nexus/Sgutie) e Glossário | ✅ Concluído |
+| 29/11/2026 | Definição da estrutura de pastas no Haizen 5 | ✅ Concluído |
+| 29/11/2026 | Download do instalador do Docker Desktop | ✅ Concluído |
+| 29/11/2026 | Tentativa de instalação do Docker (Erro de pré-requisito do WSL) | ⚠️ Ocorreu |
+| 29/11/2026 | Execução do comando `wsl --install` no PowerShell (Admin) | ✅ Concluído |
+| 29/11/2026 | **Ação Pendente:** Reiniciar o Windows para aplicar o WSL 2 | ⏳ Aguardando |
+
+---
+
+## 🚀 6. Próximos Passos (O Caminho a Seguir)
+
+1.  **Agora:** Salvar este diário, fechar tudo e **reiniciar o Windows**.
+2.  **Após o Reinício:** Instalar o Docker Desktop novamente (agora deve funcionar sem erros).
+3.  **Passo 2:** Instalar o Node.js (LTS).
+4.  **Passo 3:** Rodar o comando do Free LLM API no terminal.
+5.  **Passo 4:** Instalar o VS Code para editar códigos.
+6.  **Passo 5:** Reativar o código do **Kairos** usando o Claude Code via roteador Fallback.
+
+---
+*Assinado: SGUTIE (Piloto) & NEXUS (Copiloto de IA).*

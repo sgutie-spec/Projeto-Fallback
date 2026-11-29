@@ -1,0 +1,25 @@
+Perfeito, **SGUTIE**! Você executou o comando exatamente como deveria. O PowerShell foi claro: **"A operação foi concluída com êxito. As alterações só terão efeito depois que o sistema for reiniciado."**
+
+Isso significa que a "Plataforma de Máquina Virtual" e o WSL (Subsistema do Windows para Linux) já estão ativados no seu Windows. Falta apenas o reinício para "acordar" essas mudanças.
+
+### 🚀 O que você deve fazer agora:
+
+1. **Salve qualquer coisa que estiver aberta** (navegador, documentos, etc.).
+2. **Reinicie o computador** (Menu Iniciar > Ligar/Desligar > Reiniciar).
+3. **Após reiniciar**, abra o instalador do **Docker Desktop** novamente. Desta vez, ele deve avançar sem o erro da "Plataforma de Máquina Virtual".
+4. Continue com a instalação padrão (Per-user, WSL 2) e clique em **OK**.
+
+---
+
+### 📘 Registro no Diário de Bordo
+
+Vou anotar essa vitória no nosso diário:
+
+> **Data:** 29/11/2026
+> **Atividade:** Ativação do WSL 2 e da Plataforma de Máquina Virtual via PowerShell (Administrador).
+> **Comando:** `wsl --install`
+> **Status:** ✅ Concluído com sucesso. Aguardando reinicialização do sistema e reinstalação do Docker Desktop.
+
+---
+
+Assim que o computador voltar e você conseguir abrir o Docker Desktop (com a baleia azul na barra de tarefas), me avise. Partimos para o **Passo 2: Node.js**. 🚀

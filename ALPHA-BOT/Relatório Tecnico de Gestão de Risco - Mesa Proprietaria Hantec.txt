@@ -1,0 +1,88 @@
+RELATÓRIO TÉCNICO DE GESTÃO DE RISCO
+Análise de Aquisição de Desafios (Mesa Proprietária) — RZR Funded
+Elaborado por: Gestor de Risco e Avaliador de Mesa Proprietária Sênior
+Data: 17 de Novembro de 2026
+Objetivo: Fornecer suporte técnico e matemático para a tomada de decisão na compra de desafios (Challenges) na plataforma RZR Funded, mitigando riscos de queima de capital (taxas) e focando na preservação patrimonial.
+
+1. Sumário Executivo
+A plataforma RZR Funded opera com contas simuladas (não há execução real no mercado, conforme Cláusula 2.1 dos T&Cs). O sucesso na aquisição de um desafio não depende apenas da habilidade de leitura de mercado, mas da compreensão matemática das regras de drawdown.
+
+A análise a seguir classifica os 7 modelos (divididos entre provas tradicionais e contas instantâneas) com base na Margem de Erro (relação entre perda diária e perda total) e no Tipo de Drawdown (Estático vs. Dinâmico).
+
+Aviso Crítico: Todas as regras estão atreladas aos Termos e Condições (T&Cs). O descumprimento de regras de consistência, scalping ou overtrading acarretará a anulação de lucros (Cláusulas 7.2 e 7.3), mesmo em contas já aprovadas.
+
+2. Tabela Comparativa Geral (Contas de $50.000)
+Modalidade	Custo Final	Meta de Lucro	Perda Diária	Perda Total	Tipo de Drawdown	Nº de Etapas	Fator Crítico de Risco
+EnhancedX	$269,25	8%	4%	8%	Saldo-Estático	2	Consistência Ativa (removível)
+Endurance	$141,75	6%	4%	8%	Saldo-Estático	3	Tempo longo de exposição
+Enhanced	$269,25	10%	5%	10%	Saldo-Estático	2	Alta exigência de lucro
+Express	$239,25	10%	5%	6%	Saldo-Estático	1	Margem de erro letal
+Instant Lite	$276,75	N/A	3%	5%	Dinâmico	0 (Funded)	Consistência rígida de 5%
+Instant Funding	$1.604,25	N/A	6%	6%	Dinâmico	0 (Funded)	Risco de ruína instantânea
+Instant24	$142,50	N/A	2%	3%	Dinâmico	0 (Funded)	Margem de erro ínfima
+3. Análise Detalhada e Fator Decisivo
+O fator decisivo para a aprovação não é a taxa de inscrição, mas sim a sobrevivência matemática. Um trader pode ser excelente, mas se as regras da mesa o eliminarem por um gap de mercado, o capital da taxa é perdido.
+
+3.1. A Matemática do Drawdown (Estático vs. Dinâmico)
+Saldo-Estático (Provas Tradicionais): O limite de perda é fixo com base no saldo inicial. Se você começar com $50k (limite $47k) e subir para $54k, seu limite continua $47k. Você tem um colchão de segurança que cresce conforme você lucra.
+
+Saldo-Dinâmico (Contas Instantâneas): O limite de perda "persegue" o topo do seu saldo. Se você subir para $54k, seu limite de perda sobe para $51k. Um único drawdown após um pico de lucro pode zerar sua conta instantaneamente.
+
+3.2. A Regra de Ouro: Relação Perda Diária / Perda Total
+A sobrevivência do trader depende de quantas "vidas" ele tem no dia.
+
+Cenário Ideal (EnhancedX e Endurance): 4% diário e 8% total. Se o trader queimar o limite diário (4%), ele tem mais 4% de margem no dia seguinte. Ele tem duas vidas.
+
+Cenário Letal (Express e Instant Funding): 5% diário / 6% total (Express) e 6% / 6% (Instant Funding). Se o trader bater o limite diário, ele já consumiu 83% ou 100% do limite total. Uma única vida.
+
+4. Ordenação e Veredito (Do Melhor para o Pior)
+🥇 1º Lugar: EnhancedX (2 Etapas)
+Por que ganha: É o modelo mais equilibrado. A proporção 4%/8% em Drawdown Estático é o padrão ouro do mercado. Dá margem para o trader errar um dia, refletir e voltar no dia seguinte. A meta de 8% é justa e o custo ($269) se paga no primeiro payout.
+
+Público-alvo: Traders consistentes que buscam segurança estrutural.
+
+🥈 2º Lugar: Endurance (3 Etapas)
+Por que ganha: Possui a mesma excelente estrutura de risco do EnhancedX (4%/8% Estático), mas com custo de apenas $141,75 e meta baixíssima (6%). O único defeito é a duração: 3 etapas exigem mais tempo de exposição ao mercado, o que aumenta a chance de violar regras de consistência.
+
+Público-alvo: Traders pacientes ou com orçamento restrito.
+
+🥉 3º Lugar: Enhanced (2 Etapas)
+O Agressivo: Custa o mesmo que o EnhancedX ($269,25), mas exige 10% de lucro e dá 5% de perda diária. É uma prova para traders com alta taxa de acerto, que não precisam de dias ruins para se recuperar.
+
+🪦 4º Lugar: Express (1 Etapa)
+A Ilusão da Rapidez: Meta de 10%, perda total de apenas 6%, e perda diária de 5%. A relação é suicida (83% do drawdown consumido em um único dia ruim). É matematicamente desenhado para reprovar quem tenta recuperar prejuízo no mesmo dia (revenge trading).
+
+❌ 5º ao 7º Lugar: Os Modelos "Instant" (Lite, Funding e 24)
+Reprovados por Design de Risco:
+
+Instant Funding ($1.604): Drawdown 6% diário = 6% total. Risco de ruína imediata. Custo altíssimo.
+
+Instant24 ($142): Drawdown de 2%/3%. Um "sopro" do mercado elimina a conta.
+
+Instant Lite ($276): Regra de consistência de 5% ao dia força o trader a pulverizar lucros, gerando overtrading.
+
+Fator Comum: O Drawdown é Dinâmico (Trailing). Não há espaço para erros.
+
+5. Checklist de Restrições (Baseado nos Termos e Condições)
+A compra da prova não garante o payout. O Gestor de Risco da RZR Funded tem autonomia para anular lucros retroativamente. Para garantir a aprovação, o trader deve:
+
+Evitar o Scalping (Cláusula 7.2.v): Trades com duração inferior a 3 minutos não podem representar 30% ou mais do lucro líquido total no período. Foque em Day Trade ou Swing Trade.
+
+Não fazer "All or Nothing" (Cláusula 7.2.xvii): Não arriscar todo o limite diário ou uma parte substancial dele em um único trade. O risco por operação deve ser de 0,5% a 1%.
+
+Gerir o Overtrading (Cláusula 7.2.xv): Não operar com alavancagem máxima em todas as operações. Não operar em "lote cheio" para bater a meta rápido.
+
+Regra de Consistência (Até 95%): O lucro não pode ser concentrado em 1 ou 2 dias de "sorte". Distribua os ganhos ao longo da prova.
+
+Evitar Contas Múltiplas (Cláusula 7.2.xii): O uso de VPNs, múltiplos IPs ou contas coordenadas resultará em banimento e confisco.
+
+6. Recomendação Final do Gestor de Risco
+Para um trader focado em consistência e preservação de capital, a escolha técnica é o EnhancedX.
+
+Justificativa: Ele oferece o maior "seguro de vida" psicológico. A estrutura de 4% diário para 8% total, com Drawdown Estático, permite que o trader execute sua estratégia sem o medo constante de ser estopado por uma oscilação normal do mercado.
+
+Se o objetivo for custo-benefício, o Endurance é a segunda melhor escolha, aceitando o risco do tempo prolongado.
+
+NÃO RECOMENDADO: Qualquer modalidade "Instant" (especialmente o Instant Funding de $1.604), o Instant24 (por sua margem de erro ínfima) e o Express (devido à matemática punitiva de 5%/6%). Essas modalidades são armadilhas para traders que confundem sorte com habilidade.
+
+Fim do Relatório.

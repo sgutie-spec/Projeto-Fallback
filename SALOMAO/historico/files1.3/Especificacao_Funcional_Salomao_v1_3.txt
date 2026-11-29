@@ -1,0 +1,240 @@
+# Salomao — Especificação Funcional v1.0
+
+**Versão:** 1.1 (inclui RF9, v1.2 e v1.3)
+**Data:** (preencher)
+**Base:** `RoboTrader_MultiAgent_r4_3e_P1.mq5` + Diário do Projeto v1.0
+**Plataforma:** MetaTrader 5 / MQL5
+**Status:** rascunho — itens marcados com ⚠️ dependem de perguntas abertas do diário (Q1–Q5)
+
+---
+
+## 1. Visão geral
+
+O RoboTrader MultiAgent é um Expert Advisor para MetaTrader 5 que opera com **filtro de tendência em timeframe maior** e **gatilho de price action em timeframe menor**, com par de timeframes configurável, registro completo de decisões em CSV, papéis separados (real/simulação/validador) e validação cruzada por arquivo. Deve funcionar com **qualquer símbolo disponível no broker**, sem lista branca fixa, mantendo sugestões de ativos e valores padrão configuráveis.
+
+**Objetivo de negócio:** tornar o EA pesquisável e auditável, permitindo varredura de combinações de timeframe no otimizador do MT5 e comparação justa entre cenários de swing, intradiário e scalping.
+
+---
+
+## 2. Escopo
+
+**Dentro do escopo:**
+- Par de timeframes (execução/filtro) configurável por input.
+- Registro estruturado de decisões em CSV.
+- Papéis separados: real, simulação, validador.
+- Validação cruzada por arquivo (`CSignalBridge`).
+- Suporte a qualquer símbolo do broker, com sugestões e comissão padrão configurável.
+- Filtro de swap com limiar configurável.
+- Descrições em português simples em todos os inputs.
+
+**Fora do escopo (v1):**
+- Interface gráfica além do desenho atual no gráfico.
+- Execução em múltiplas contas simultâneas.
+- Machine learning ou otimização adaptativa em tempo real.
+- Reconciliação de ordens reais (fica para v1.1, mas é pré-requisito para `InpEnableRealTrading=true`).
+
+---
+
+## 3. Requisitos funcionais
+
+### RF1 — Par de timeframes configurável
+O EA deve permitir escolher o timeframe de execução e o timeframe de filtro por input, com padrão M15/H4.
+- **Critério de aceite:** alterar os inputs para M5/H1 e M2/M30 muda o comportamento do EA de acordo, sem recompilar.
+- **Dependência:** D3.
+
+### RF2 — Registro estruturado de decisões
+O EA deve registrar cada decisão (entrada, bloqueio, saída) em CSV, com colunas estruturadas separadas: `ticket, direction, entry, sl, tp, profit, exit_reason, role, validator_version`, além das colunas já existentes (`timestamp, module, reason, decision, lot, price, error`).
+- **Critério de aceite:** abrir o CSV em planilha e filtrar por `exit_reason` ou `role` sem precisar parsear texto.
+- **Dependência:** D1.
+
+### RF3 — Modo validador com gravação de sinais
+O EA deve permitir modo validador que grava sinais em arquivo para comparação externa, com campo de versão do validador no arquivo e no CSV.
+- **Critério de aceite:** com `Role = ROLE_VALIDATOR`, o EA não envia ordens, grava `signals_live.csv` e registra `validator_version` no log.
+- **Dependência:** D2, D4, Q1, Q2.
+
+### RF4 — Filtro de swap com limiar configurável
+O EA deve aplicar filtro de swap quando o timeframe de execução for de swing, com limiar "swap > X% do TP esperado" configurável por input (substituindo o valor fixo de 20%).
+- **Critério de aceite:** alterar o input de limiar muda o número de bloqueios por swap no backtest de M15/H4.
+- **Dependência:** D5.
+
+### RF5 — Descrições em português simples
+Todo `input` deve ter descrição em português simples, com três linhas: "o que é", "na prática" (com exemplo numérico) e "quando mexer", no comentário acima do input e no campo `comment`.
+- **Critério de aceite:** todos os inputs visíveis na janela de otimização do MT5 exibem a descrição curta; o código-fonte tem o bloco completo.
+- **Dependência:** D6.
+
+### RF6 — Sem lista branca de ativos
+O EA não deve limitar os ativos negociáveis. Símbolos fora da tabela de comissão usam `InpDefaultCommissionPerLot` e registram aviso no log, sem abortar a inicialização.
+- **Critério de aceite:** inicializar o EA em EURUSD (fora da tabela original) não aborta; o log registra aviso e usa a comissão padrão.
+- **Dependência:** D9.
+
+### RF7 — Stop e alvo configuráveis
+`g_atr_mult_sl` e `g_rr` devem ser inputs globais, com possibilidade de sobrescrita por prefixo de símbolo (tabela simples).
+- **Critério de aceite:** alterar `InpAtrMultSL` muda o SL no backtest; a tabela de sobrescrita, se existir, tem precedência sobre o global.
+- **Dependência:** D3, D9, Q5.
+
+### RF8 — Correção do comentário de ordem
+O comentário de ordem deve ser atualizado de `"RoboTrader r4.3d"` para `"RoboTrader r4.3e"`.
+- **Critério de aceite:** ordens reais exibem o comentário atualizado no histórico do MT5.
+- **Dependência:** D8.
+
+### RF9 — Limites de posições (v1.2 e v1.3)
+O EA deve impedir uma entrada se qualquer um destes limites for atingido: posições do mesmo ativo (`InpMaxOpenPositionsPerSymbol`), posições totais da conta com o mesmo magic (`InpMaxOpenPositions`) e risco agregado em % do saldo (`InpMaxAggregateRiskPercent`). O risco de cada posição usa o tick value e o tick size do próprio símbolo.
+- **Critério de aceite:** com 1 posição aberta no XAUUSD e um novo sinal, a entrada é bloqueada e gravada no CSV com o módulo `SEG`.
+- **Limitação:** em DryRun, os limites totais valem por gráfico até a v1.4 (TODO no código).
+- **Dependência:** D14, D15.
+
+---
+
+## 4. Requisitos não funcionais
+
+### RNF1 — Backtest de swing em ticks reais
+Backtest da combinação de swing (M15/H4) deve usar "Every tick based on real ticks".
+- **Justificativa:** o swap e o gap de fim de semana só são simulados com precisão nesse modo.
+
+### RNF2 — Triagem multi-timeframe em 1 minute OHLC
+Varredura multi-timeframe pode usar "1 minute OHLC" para triagem, com validação final em ticks reais das 2–3 melhores combinações.
+- **Justificativa:** velocidade de varredura sem comprometer a decisão final.
+
+### RNF3 — Sem regressão em M15/H4
+Nenhum bloco de implementação avança sem compilar e sem backtest mínimo em M15/H4 sem regressão no comportamento atual.
+- **Critério de aceite:** comparar curva de equity antes/depois de cada bloco; diferença aceitável apenas onde o bloco altera explicitamente o comportamento.
+
+### RNF4 — Reconciliação antes do trading real
+A reconciliação de ordens reais (`InpReconcileIntervalSec`) deve estar implementada antes de ativar `InpEnableRealTrading=true`.
+- **Dependência:** D7, Q3.
+- **Status:** bloqueante para v1.0 se Q3 = "sim".
+
+### RNF5 — Qualidade de dados M2
+Para testar a combinação M2/M30, o broker deve ter histórico M2 completo para o ativo; caso contrário, a combinação é descartada.
+- **Dependência:** Q4.
+
+### RNF6 — Ordem de implementação
+Os blocos A–E do diário (seção 6) devem ser implementados na ordem, cada um com compilação e backtest mínimo antes do próximo.
+
+---
+
+## 5. Parâmetros (inputs)
+
+### 5.1 Existentes (a manter e reescrever descrição — RF5)
+
+| Input | Tipo | Padrão | Descrição curta proposta | Status |
+|---|---|---|---|---|
+| `InpMagicNumber` | long | 20261113 | Identificação das ordens e do histórico | Manter |
+| `InpRiskPercent` | double | 0.5 | Risco por operação (% do saldo) | Manter |
+| `InpMaxDailyDD` | double | 2.0 | Drawdown diário máximo (%) que bloqueia novas entradas | Manter |
+| `InpMaxTotalDD` | double | 5.0 | Drawdown total máximo (%) que bloqueia novas entradas | Manter |
+| `InpMaxTradesPerDay` | int | 2 | Número máximo de entradas por dia | Manter |
+| `InpDryRun` | bool | true | Simulação (true) ou envio real (false) | Manter |
+| `InpSpreadAtrMultiplier` | double | 0.10 | Quantas vezes o ATR o spread pode chegar antes de bloquear a entrada | Manter |
+| `InpReconcileIntervalSec` | int | 5 | **NÃO USADO no código atual** — reservado para reconciliação de ordens reais | Marcar como não usado (D7) |
+| `InpLockTimeoutSec` | int | 10 | Tempo máximo (s) para considerar um lock órfão | Manter |
+| `InpSwapFilter` | bool | true | Ativar filtro de swap noturno | Manter |
+| `InpRolloverHour` | int | 0 | Hora do rollover para cálculo de swap | Manter |
+| `InpLondonStartH` | int | 10 | Hora de início de Londres (só estatística de faixas de SL/TP) | Manter |
+| `InpNYStartH` | int | 15 | Hora de início de NY (só estatística de faixas de SL/TP) | Manter |
+| `InpDrawTrades` | bool | true | Desenhar operações no gráfico | Manter |
+| `InpPinBodyDirFilter` | bool | true | Filtrar pin bar pela direção do corpo | Manter |
+| `InpEnableRealTrading` | bool | false | Trava de segurança para envio real (só vale com `InpDryRun=false`) | Manter |
+
+### 5.2 Novos (propostos)
+
+| Input | Tipo | Padrão | Descrição curta proposta | Dependência |
+|---|---|---|---|---|
+| `InpExecTF` | ENUM_TIMEFRAMES | M15 | Timeframe de execução (onde o price action é detectado) | D3 |
+| `InpFilterTF` | ENUM_TIMEFRAMES | H4 | Timeframe de filtro (onde a tendência é definida) | D3 |
+| `InpAtrMultSL` | double | 1.5 | Multiplicador de ATR para o stop loss | D3, RF7 |
+| `InpRR` | double | 2.0 | Relação risco/retorno do alvo | D3, RF7 |
+| `InpDefaultCommissionPerLot` | double | 0.0 | Comissão por lote para símbolos fora da tabela de sugestões | D9, RF6 |
+| `InpSwapBlockPercent` | double | 20.0 | % do TP esperado que o swap pode consumir antes de bloquear | D5, RF4 |
+| `Role` | ENUM_EA_ROLE | ROLE_LIVE | Papel do EA: real, simulação ou validador | D2, RF3 |
+| `InpValidatorVersion` | string | "v1.0" | Versão do validador, gravada no CSV e no arquivo de sinais | D4, RF3 |
+
+### 5.3 ENUM_EA_ROLE (proposto)
+
+| Valor | Comportamento |
+|---|---|
+| `ROLE_LIVE` | Executa conforme `InpDryRun`/`InpEnableRealTrading` (comportamento atual) |
+| `ROLE_SHADOW` | Registra sinais no CSV com `role=SHADOW`, não envia ordens |
+| `ROLE_VALIDATOR` | Não envia ordens; grava `signals_live.csv` para comparação externa; registra `validator_version` |
+
+⚠️ Q2: definir se `ROLE_VALIDATOR` também grava `signals_live.csv` ou só lê.
+
+---
+
+## 6. Estrutura de arquivos em runtime
+
+| Arquivo | Conteúdo | Status |
+|---|---|---|
+| `RoboTrader_state_ACCOUNT.json` | Estado da conta (pico, base diária, bloqueios) | Manter |
+| `RoboTrader_sim_<SÍMBOLO>.json` | Simulação por símbolo | Manter |
+| `RoboTrader_log_ACCOUNT.csv` | Log da conta (com colunas estendidas — RF2) | Estender |
+| `RoboTrader_log_<SÍMBOLO>.csv` | Log por símbolo (com colunas estendidas — RF2) | Estender |
+| `signals_live.csv` | Sinais do LIVE para validação cruzada | Novo (RF3) |
+| `signals_validator.csv` | Sinais do validador para comparação | Novo (RF3) |
+| Global variable `RoboTrader_Lock` | Trava entre instâncias | Manter |
+
+**Formato do CSV estendido (RF2):**
+`timestamp, module, ticket, direction, entry, sl, tp, profit, exit_reason, role, validator_version, reason, decision, lot, price, error`
+
+---
+
+## 7. Fluxo de decisão (resumo)
+
+1. `OnInit`: valida horários, símbolo e conta; carrega tabela de comissão (sugestões + padrão); cria handles; inicializa persistência; elege dono da simulação.
+2. `OnTick`: atualiza bloqueios e reset diário; roda simulação (só no dono) e sombras; análise uma vez por candle do `InpExecTF`.
+3. `CheckContext`: define tendência pelo fechamento do `InpFilterTF` em relação à EMA200 com banda de 0,1×ATR.
+4. `CheckPriceAction`: detecta pin bar ou engulfing no `InpExecTF`; calcula SL estrutural e distância com piso de ATR; aplica filtro de spread.
+5. `CalculateLotSize`: lote = saldo × risco% × fator de consistência ÷ (distância × valor do ponto); checagem de mínimo e margem.
+6. `CheckSwap`: bloqueia entrada quando swap noturno passa de `InpSwapBlockPercent`% do TP esperado (se `InpSwapFilter=true`).
+7. `ExecuteTrade`: roteia para simulação ou `SendRealOrder`, conforme inputs e `Role`.
+8. `SendRealOrder`: envia ordem a mercado com SL e TP; relê o JSON em disco sob lock.
+9. `CheckSimulatedTrades`: cobra swap por virada; fecha posições simuladas por SL/TP; grava resultado.
+10. `CheckShadows` / `RegisterShadow`: acompanha sombras (pin bars descartados) até SL/TP; calcula SL/TP com e sem piso de ATR.
+11. `SaveState` / `InitPersistence`: grava e lê JSONs com escrita atômica, lock, merge de bloqueios, recuperação de `.tmp`.
+12. `Module8Evaluate`: bloqueia por drawdown total (pico) ou diário, sobre equity fechado e flutuante.
+13. `AccountDailyResetCritical`: reseta base diária da conta em seção crítica com lock de até 30 s.
+14. `SombraResumo` / `OnDeinit`: gera estatísticas de sombras, R médio e faixas de SL/TP no encerramento.
+
+---
+
+## 8. Plano de implementação por blocos
+
+| Bloco | Conteúdo | Requisitos cobertos | Risco | Status |
+|---|---|---|---|---|
+| A | Descrições dos inputs (D6) | RF5 | Baixo | A iniciar |
+| B | Timeframes configuráveis (D3) | RF1, RF7 | Médio | Bloqueado por A |
+| C | LogCSV estendido (D1) | RF2 | Médio | Bloqueado por B |
+| D | Lista branca removida (D9) | RF4, RF6 | Médio | Bloqueado por C |
+| E | `ENUM_EA_ROLE` + `CSignalBridge` (D2, D4) | RF3 | Alto | Bloqueado por D e Q1/Q2 |
+| F | Reconciliação (D7) | RNF4 | Alto | Bloqueado por Q3 |
+
+Cada bloco só avança quando o anterior estiver compilado, com backtest mínimo e sem regressão em M15/H4 (RNF3).
+
+---
+
+## 9. Perguntas abertas que bloqueiam a especificação
+
+| # | Pergunta | Bloqueia | Status |
+|---|---|---|---|
+| Q1 | O validador é outro EA no MT5 ou script Python externo? | RF3, Bloco E | Aberta |
+| Q2 | `ROLE_VALIDATOR` grava `signals_live.csv` ou só lê? | RF3, Bloco E | Aberta |
+| Q3 | Vai ativar trading real no curto prazo? | RNF4, Bloco F | Aberta |
+| Q4 | O broker tem histórico M2 completo? | RNF5, combinação M2/M30 | Aberta |
+| Q5 | `InpAtrMultSL`/`InpRR` com sobrescrita por prefixo? | RF7, Bloco B | Aberta |
+
+Enquanto Q1, Q2 e Q3 não forem respondidas, os requisitos RF3 e RNF4 permanecem marcados como ⚠️ e não podem ser considerados fechados para v1.0.
+
+---
+
+## 10. Critérios de aceite da v1.0
+
+A v1.0 é considerada concluída quando:
+1. RF1, RF2, RF4, RF5, RF6, RF7 e RF8 estiverem implementados e testados.
+2. RF3 estiver implementado **se** Q1 e Q2 estiverem respondidas; caso contrário, fica para v1.1.
+3. RNF1, RNF2, RNF3, RNF5 e RNF6 estiverem atendidos nos backtests.
+4. RNF4 estiver implementado **se** Q3 = "sim"; caso contrário, `InpEnableRealTrading` permanece `false` na v1.0.
+5. O diário do projeto estiver atualizado com todas as decisões fechadas.
+
+---
+
+**Fim da v1.0.** Este documento deve ser salvo como `Especificacao_Funcional_RoboTrader_v1.md` e versionado junto com o diário. Alterações futuras entram como v1.1, v1.2 etc., sempre referenciando a decisão do diário que as motivou.

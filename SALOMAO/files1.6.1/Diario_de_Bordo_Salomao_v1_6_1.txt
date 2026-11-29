@@ -1,0 +1,131 @@
+# Diário do Projeto RoboTrader MultiAgent
+
+**Documento de registro e retomada — versão 1.0**
+**Data de abertura:** 16.11.2026
+**Versão do EA analisada:** `RoboTrader_MultiAgent_r4_3e_P1.mq5`
+**Plataforma:** MetaTrader 5 / MQL5
+**Ativos originais no código:** XAUUSD, US30, US100 (lista branca fixa — a ser removida)
+**Objetivo do projeto:** transformar o EA em um sistema pesquisável e auditável, com registro completo de decisões, papéis separados (real/simulação/validador), validação cruzada por arquivo, par de timeframes configurável e suporte a qualquer símbolo do broker.
+
+---
+
+## 1. Como usar este diário
+
+1. Toda decisão fechada entra na tabela da seção 2, com data e pendência (mesmo que a pendência seja "nenhuma").
+2. Toda pergunta sem resposta vai para a seção 5; quando respondida, vira decisão e sai da lista.
+3. Quando uma decisão fechar, o conteúdo é copiado para a seção 7 na forma de requisito numerado (RF/RNF).
+4. Antes de pedir código ao Claude, reler a seção 5 — são exatamente as perguntas que ele vai fazer.
+
+---
+
+## 2. Histórico de decisões
+
+| # | Data | Decisão | Motivo | Alternativa descartada | Pendência |
+|---|---|---|---|---|---|
+| D1 | — | Estender o `LogCSV` existente em vez de criar `CEAJournal` separada | Evita classe paralela e duplicação de manutenção | Classe nova `CEAJournal` | Separar colunas estruturadas: `ticket, direction, entry, sl, tp, profit, exit_reason, role, validator_version` |
+| D2 | — | Usar `ENUM_EA_ROLE` apenas para marcar "grava sinal para validação cruzada", sem conflitar com `InpDryRun`/`InpEnableRealTrading` | Os dois flags já cobrem simulação vs real; o enum não deve duplicar isso | Enum LIVE/SHADOW/VALIDATOR controlando execução | Definir se `ROLE_VALIDATOR` também grava `signals_live.csv` ou só lê |
+| D3 | — | Transformar timeframe de execução e de filtro em `input ENUM_TIMEFRAMES`, com padrão M15/H4 | Permite varrer combinações no otimizador do MT5 | Deixar M15/H4 hardcoded | Colocar também `g_atr_mult_sl` e `g_rr` como inputs para ajuste conjunto |
+| D4 | — | Implementar `CSignalBridge` só depois de fechar D1 e D3 | A ponte depende do formato de log e do par de timeframes | Implementar tudo de uma vez | Confirmar se o validador é EA no MT5 ou script Python externo |
+| D5 | — | Manter `InpSwapFilter=true` no backtest da combinação M15/H4 | Swing mantém posição por dias e paga swap; sem o filtro o lucro no backtest é inflado | Desligar swap em todos os testes | Corrigir manualmente o custo de swap nas combinações M5/H1 e M2/M30 para comparação justa |
+| D6 | — | Descrever cada `input` com "o que é / na prática / quando mexer", no comentário acima e no campo `comment` do input | Facilita leitura do código e da janela de otimização | Comentário técnico curto | Revisar todos os 16 inputs atuais |
+| D7 | — | Marcar `InpReconcileIntervalSec` como não usado e decidir se implementa reconciliação | Trading real sem reconciliação deixa estado inconsistente após reconexão | Deixar como está | Decidir antes de ativar `InpEnableRealTrading=true` |
+| D8 | — | Corrigir o comentário de ordem `"RoboTrader r4.3d"` para `r4.3e` | Está desatualizado em relação ao nome do arquivo | Manter | — |
+| D9 | — | Remover a lista branca de três ativos; mudar para "tabela de sugestões + comissão padrão configurável via input" | O EA deve suportar qualquer símbolo do broker, não apenas três fixos | Manter a lista branca e adicionar ativos manualmente | Definir se `g_atr_mult_sl` e `g_rr` podem ser configurados por símbolo |
+| D10 | 16.11.2026 | Batizar o EA como Salomao (RoboTrader Salomao v1.0) e registrar a v1.0 como ponto de partida oficial. Referencia: 1 Reis 3 (julgar cada trade antes de entrar, separar papeis LIVE/SHADOW/VALIDATOR, registrar o julgamento em CSV) | Nome com significado para o projeto e identificacao clara da versao | Manter RoboTrader MultiAgent | Nenhuma. Substitui o texto da D8 no comentario de ordem: agora "RoboTrader Salomao v1.0". Mudanca de identidade, sem alteracao de comportamento |
+| D13 | 16.11.2026 | Prefixar todos os arquivos gerados pelo EA com "Salomao_" (Salomao_state_ACCOUNT.json, Salomao_log_ACCOUNT.csv, Salomao_log_<SIMBOLO>.csv, Salomao_sim_<SIMBOLO>.json). Versao 1.1. | Evitar confusao com os arquivos do EA antigo RoboTrader_MultiAgent na mesma pasta MQL5/Files | Manter prefixo RoboTrader_ | Nenhuma. Mudanca de identidade e de nome de arquivo; a logica nao muda. Arquivos RoboTrader_* antigos nao sao lidos pela v1.1 e devem ser movidos para uma pasta de arquivos antigos. RoboTrader_Lock (variavel global) mantida; avaliar renomear depois. |
+| D14 | 16.11.2026 | Bloco de Seguranca (v1.2): limite de posicoes simultaneas (InpMaxOpenPositions=1), risco agregado (InpMaxAggregateRiskPercent=2.0) e re-checagem de drawdown antes do envio. Descricao de InpEnableRealTrading deixa claro que NAO e limite de posicoes. | Falha observada no testador: varias ordens simultaneas com InpMaxTradesPerDay=10 e DryRun=false. Sem limite de posicoes abertas, so de entradas por dia. | Limitar apenas entradas por dia; ou implementar o limite so em DryRun | Logica de sinal, SL, TP e lote inalterada. Em DryRun o limite conta posicoes simuladas, pois CountOpenPositionsMagic nao enxerga simulacoes. Teste de regressao M15/H4 nao aplicavel: o bloco altera o comportamento de proposito. Pendencia: compilar e rodar roteiro de teste da v1.2; implementar reconciliacao (Bloco F) antes de DryRun=false em conta real. |
+| D15 | 16.11.2026 | Limite de posicoes por ativo (InpMaxOpenPositionsPerSymbol=1) somado ao limite da conta (InpMaxOpenPositions). Correcao do RiskOpenReal: tick value e tick size de cada posicao pelo proprio simbolo. TODO v1.4 para limite total em DryRun entre graficos. | Com varios ativos, o limite so da conta nao impede empilhar entradas no mesmo ativo. RiskOpenReal usava o valor do ponto do grafico atual, o que distorcia o risco agregado. | Limite apenas da conta. Ou limite por ativo sem a correcao de risco. | Mensagem de bloqueio: MOTIVO: Limite de posicoes do ativo ou da conta atingido. Teste com InpRiskPercent muito baixo gera lote abaixo do minimo (M6), nao SEG. Pendencias: v1.4 integra DryRun entre simbolos com AggregateSimBalance; reconciliacao (Bloco F) antes de conta real. |
+| D16 | 16.11.2026 | Valor por unidade de preco por lote passa a ser calculado pelo servidor (OrderCalcProfit), em ValorPorPontoCorreto(). Usado em CalculateLotSize, RiskOpenReal, RiskOpenSim e GuardPosicoes. Falha no OrderCalcProfit bloqueia com SEG. | Diagnostico DIAG_VALOR (XAUUSD, US100, US30): EA usava 100 por unidade em US100 e US30 (contrato 1); o servidor calcula 1. XAUUSD consistente (100). Ordem real de XAUUSD (0,05 lote, 9,36 pts) bate com 0,5% do saldo, confirmando o valor de 100 para o XAU. | Manter tick value / tick size. | Pendencias: (a) P&L simulado (CheckSimulatedTrades, SimFloatingPnl, AccrueSwapSim, CheckShadows, SwapUsdPerLot, CheckSwap) ainda usa tick value / tick size: US100 e US30 simulados ficam 100x. Migrar em v1.4. (b) Ordem real 246220719 (0,03 XAUUSD, 13:15) enviada pela instancia logada como DryRun em 13:10: explicar antes de rodar de novo. |
+| D17 | 16.11.2026 | Contabilidade centralizada em DryRun (v1.3.2). Base unica = saldo real da conta (saldo_base_simulacao, gravado no state_ACCOUNT). Cada simbolo guarda sim_initial_balance e usa o proprio sim_balance para o lote. Equity agregado = saldo_base + soma dos resultados (sim_balance - sim_initial_balance). Modulo 8 (drawdown) usa o agregado. Reset diario em DryRun usa o agregado. | Pico de 30.000 e saldo virtual fixo de 10.000 por simbolo. Ambos quebravam o drawdown com mais de um simbolo e nao refletiam a conta. | Saldo virtual fixo por simbolo (rejeitado pelo PO). Soma de sim_balance brutos (rejeitado). | Exige reset da conta demo e remocao de Salomao_state_ACCOUNT.json e Salomao_sim_*.json antes de testar. Pendencias: (a) lote em DryRun usa sim_balance do simbolo, nao o agregado; com perdas em outro simbolo o lote fica maior que o da conta consolidada. Decidir na v1.4. (b) P&L simulado de US100 e US30 ainda com tick value (D16a). |
+| D18 | 16.11.2026 | Migracao do P&L simulado para OrderCalcProfit (VppSimulacao) e lote em DryRun pelo equity agregado (opcao a). Migrados: CheckSimulatedTrades, SimFloatingPnl, SwapUsdPerLot (e assim AccrueSwapSim), CheckShadows, SombraResumo, CheckSwap (filtro de 20%), CalculateLotSize e SaldoParaRisco. | Log de US100 e US30 mostrou P&L 100x maior que o contrato permite; lote em DryRun com saldo de um simbolo ignorava perdas de outro. | Manter tick value/size; lote individual por simbolo (opcao b). | Falha no OrderCalcProfit durante simulacao: usa o ultimo valor valido do simbolo e grava SEG (aviso, no maximo 1 por minuto). Sem valor anterior, nao fecha nem cobra swap naquele tick e grava SEG bloqueado. Desvio do pedido: fechar a mercado nao resolve, pois o P&L tambem depende do mesmo valor. |
+| D19 | 16.11.2026 | Rotina de diagnostico DiagnosticoValorPorPonto no OnInit, para qualquer simbolo anexado. Imprime DIAG_VALOR com contrato, tick value, tick size, valor do EA e valor do OrderCalcProfit. | Validar o valor por unidade em cada simbolo antes de confiar no lote. | Sem diagnostico (rejeitado). | So Print, sem efeito nas decisoes. Rodar em DryRun. |
+| D20 | 16.11.2026 | Filtro de noticias no Salomao (v1.5), reaproveitando o modulo RiscoComum.mqh (versao 2.02) usado pelo JARVIS e pela calculadora. Bloqueia entradas automaticas perto de eventos do calendario. Inputs: InpNoticiasGrauMinimo (padrao 3) e InpNoticiasJanelaMin (padrao 10). Sinais e sombras continuam registrados; so a entrada e bloqueada, com SEG | noticia | bloqueado. | Engenharia reversa: o JARVIS nao contem a logica; ela esta no RiscoComum. Calendario MQL5 (CalendarValueHistory); filtra por moedas base e cotada do simbolo; janela de -3600 s a +86400 s; atualiza a cada 60 s; horario do evento tratado como horario do servidor. | Copiar so o bloco de noticias (rejeitado: duplica codigo e diverge). | Sem efeito no Strategy Tester (CarregaNoticias sai com MQL_TESTER), entao o backtest continua comparavel a v1.4. Validar em demo: (a) horario do evento vs servidor, com um evento real; (b) alerta no grafico; (c) SEG no log. Painel de acompanhamento ainda pendente (aguardando escolha do conteudo). |
+| D21 | 16.11.2026 | Painel de acompanhamento em tempo real (somente leitura), versao de avaliacao. Mostra modo e dono, tendencia H4, bloqueio, equity agregado, pico, drawdown diario e total, trades do dia, posicoes por ativo e na conta, risco aberto, estado do filtro de noticias, proximo evento e ultimo SEG. | Pedido de acompanhamento sem abrir logs. | Painel no JARVIS sem separar leitura de decisao (rejeitado). | Nao altera decisoes. Le CheckContext (CopyRates) e RiscoComum. Status: EM AVALIACAO, nao incorporado a v1.5. |
+| D22 | 16.11.2026 | Dono da simulacao POR SIMBOLO (v1.6). O dono e gravado no JSON de cada simbolo; eleicao no OnInit lendo o JSON do simbolo; quem nao e dono nao grava o JSON do simbolo; dono sem batimento ha mais de 180 s e substituido (eleicao no OnInit e tentativa a cada segundo no OnTimer). Dono da conta deixa de ser usado. | Bloqueio "nao sou o dono" impedia qualquer simbolo alem do primeiro de operar: o dono ficava no JSON da conta. | Dono unico da conta (rejeitado). | Duas instancias no mesmo simbolo: a segunda usa a memoria do proprio simbolo na agregacao; caso raro, documentado. Sem batimento com grafico fechado: o dono e substituido 180 s depois, por outra instancia do mesmo simbolo, se existir. D20 (noticias) e D21 (painel) incorporadas nesta versao, como aprovadas. |
+| D23 | 16.11.2026 | Bloco D: qualquer simbolo e aceito (sem lista branca). ATR e R:R globais (InpAtrMultSL=1,5, InpRR=2,0), com sobrescrita por prefixo para XAUUSD, US30 e US100 (valores preservados). Forex principal sem sobrescrita ate definirmos. Comissao de simbolo fora da tabela: InpDefaultCommissionPerLot, com aviso no log. Moeda de lucro nao USD nao aborta. | Plano de expansao para forex. | Tabela complexa no input (rejeitada pelo PO). | Conta deve continuar em USD. Valores de ATR e R:R por par de forex: a definir. |
+| D24 | 16.11.2026 | Agregacao lendo os Salomao_sim_*.json da pasta (FileFindFirst), sem lista fixa de simbolos. Batimento com mais de 300 s = simbolo parado, ignorado em silencio. | Lista fixa (XAUUSD, US30, US100) deixava de fora qualquer quarto simbolo, e o drawdown ficava errado. | Lista fixa com novos simbolos adicionados a mao (rejeitada). | Pendencia: ao gerar novos simbolos, o arquivo fica na pasta mesmo apos o grafico ser fechado; so entra no agregado se o batimento for recente. |
+| D25 | 16.11.2026 | v1.6.1: correcao do painel (ultimo SEG com motivo real, data e hora; no testador a noticia aparece como inativa e nao como livre; rotulo "Trades hoje (este simbolo)"). Versao unica por constante no painel. Copyright e descricao da aba Comum com SGUTIE, resumo de uso, e manual completo em Manual_Salomao_v1_6_1.md. Cabecalho, versao e comentario de ordem atualizados. | Painel mostrava etapa em vez de motivo e "livre" no testador; faltavam versao e manual. | Manual so no arquivo (rejeitado: usuario precisa ver na propria aba Comum). | Pendencia aberta: limite de trades diarios por simbolo ou por conta (decisao de regra, aguardando o PO). |
+
+---
+
+## 3. Combinações de timeframe em avaliação
+
+| Combinação (execução/filtro) | Cenário | Custo a considerar | Status do teste |
+|---|---|---|---|
+| M15/H4 (padrão) | Swing de médio prazo | Swap + gap de fim de semana | A testar |
+| M5/H1 | Intradiário | Spread | A testar |
+| M2/M30 | Scalping | Spread + qualidade de dados M2 | A testar (confirmar histórico M2 do broker) |
+| M1/M15 | Scalping agressivo (opcional) | Spread alto em XAUUSD | Só se as anteriores passarem |
+
+**Regra de comparação entre timeframes:** a combinação de swing (M15/H4) deve rodar com `InpSwapFilter=true` e backtest em "Every tick based on real ticks". As combinações intradiárias e de scalping podem desligar o filtro de swap para acelerar a triagem, mas os resultados precisam ser corrigidos manualmente com o custo de swap esperado antes de comparar.
+
+**Regra de varredura multi-timeframe no testador:** no modo "Open prices only" o EA só acessa timeframes múltiplos do período de teste; para testar M2/M30 é preciso selecionar M2 como período de teste. Recomenda-se usar "1 minute OHLC" para triagem rápida e "Every tick based on real ticks" para validação final das 2–3 melhores combinações.
+
+---
+
+## 4. Ativos: de lista branca para sugestões
+
+**Estado atual no código:** `CommissionTableUSD` retorna erro e aborta a inicialização para símbolo fora de XAUUSD/US30/US100. `g_atr_mult_sl` (1.5) e `g_rr` (2.0/1.5) são fixos para esses três ativos.
+
+**Mudança aprovada (D9):**
+- `CommissionTableUSD` passa a ser tabela de sugestões com defaults; símbolo fora da tabela usa `InpDefaultCommissionPerLot` e registra aviso no log, sem abortar.
+- Sugestões a listar no comentário do input (não bloqueiam nada): principais pares de forex (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, NZDUSD, USDCHF, EURGBP), índices (US30, US100, US500, GER40, UK100), commodities (XAUUSD, XAGUSD, WTI, Brent).
+- `g_atr_mult_sl` e `g_rr` viram inputs globais, com possibilidade de sobrescrita por prefixo de símbolo (tabela simples).
+- `CheckSwap` passa a ter o limiar "swap > X% do TP esperado" como input, não valor fixo.
+
+**Estratégia de expansão:** primeiro validar o par de timeframes em 1–2 ativos representativos (EURUSD e XAUUSD); se funcionar, generalizar para GBPUSD, USDJPY, etc. Ativos com spread maior (exóticos) podem exigir filtro de spread mais apertado ou frequência menor.
+
+---
+
+## 5. Perguntas abertas
+
+| # | Pergunta | Impacta | Status |
+|---|---|---|---|
+| Q1 | O "validador" da Tarefa 4 é outro EA no MT5 ou um script Python externo? | D4, formato do `CSignalBridge` | Aberta |
+| Q2 | O `ROLE_VALIDATOR` deve gravar `signals_live.csv` ou apenas ler o arquivo do LIVE? | D2 | Aberta |
+| Q3 | Vai ativar trading real no curto prazo? (define se a reconciliação entra agora ou depois) | D7 | Aberta |
+| Q4 | O broker tem histórico M2 completo para XAUUSD/US30/US100? | Viabilidade da combinação M2/M30 | Aberta |
+| Q5 | `g_atr_mult_sl` e `g_rr` devem ser só inputs globais ou ter sobrescrita por prefixo de símbolo? | D9 | Aberta |
+
+---
+
+## 6. Ordem de implementação aprovada
+
+Não pedir tudo ao Claude de uma vez. A ordem é:
+
+1. **Bloco A — Descrições dos inputs (D6).** Reescrever os 16 inputs com "o que é / na prática / quando mexer", incluindo marcar `InpReconcileIntervalSec` como não usado. Não altera lógica.
+2. **Bloco B — Timeframes configuráveis (D3).** Adicionar `InpExecTF` e `InpFilterTF`, substituir referências hardcoded de M15/H4, e colocar `g_atr_mult_sl` e `g_rr` como inputs. Backtestar as combinações da seção 3.
+3. **Bloco C — LogCSV estendido (D1).** Separar colunas estruturadas. Ainda sem `CSignalBridge`.
+4. **Bloco D — Lista branca removida (D9).** `CommissionTableUSD` vira sugestão + `InpDefaultCommissionPerLot`; `CheckSwap` com limiar configurável.
+5. **Bloco E — `ENUM_EA_ROLE` + `CSignalBridge` (D2, D4).** Só depois que B, C e D estiverem estáveis e testados.
+
+Cada bloco só avança quando o anterior estiver compilado, com backtest mínimo e sem regressão no comportamento atual em M15/H4.
+
+---
+
+## 7. Especificação funcional (rascunho — preencher conforme decisões fecham)
+
+**Objetivo:** EA para qualquer símbolo do broker, operando com filtro de tendência em timeframe maior e gatilho de price action em timeframe menor, com par de timeframes configurável, registro completo de decisões, papéis separados (real/simulação/validador) e validação cruzada por arquivo.
+
+**Requisitos funcionais:**
+- **RF1** — O EA deve permitir escolher o timeframe de execução e o de filtro por input, com padrão M15/H4.
+- **RF2** — O EA deve registrar cada decisão (entrada, bloqueio, saída) em CSV, com colunas estruturadas separadas (`ticket, direction, entry, sl, tp, profit, exit_reason, role, validator_version`).
+- **RF3** — O EA deve permitir modo validador que grava sinais em arquivo para comparação externa, com campo de versão do validador.
+- **RF4** — O EA deve aplicar filtro de swap quando o timeframe de execução for de swing, com limiar configurável por input.
+- **RF5** — Todo `input` deve ter descrição em português simples com "o que é / na prática / quando mexer".
+- **RF6** — O EA não deve limitar os ativos negociáveis; símbolos fora da tabela de comissão usam `InpDefaultCommissionPerLot` e registram aviso no log, sem abortar a inicialização.
+- **RF7** — `g_atr_mult_sl` e `g_rr` devem ser inputs globais, com possibilidade de sobrescrita por prefixo de símbolo (a confirmar em Q5).
+
+**Requisitos não funcionais:**
+- **RNF1** — Backtest da combinação de swing deve usar "Every tick based on real ticks".
+- **RNF2** — Varredura multi-timeframe pode usar "1 minute OHLC" para triagem, com validação final em ticks reais.
+- **RNF3** — Nenhum bloco de implementação avança sem compilar e sem backtest mínimo em M15/H4 sem regressão.
+- **RNF4** — A reconciliação de ordens reais (`InpReconcileIntervalSec`) deve estar implementada antes de ativar `InpEnableRealTrading=true` (a confirmar em Q3).
+
+---
+
+## 8. Próximo passo imediato
+
+Executar o **Bloco A (D6)**: reescrever os 16 inputs com descrições em português simples. É o bloco de menor risco, não altera lógica, e já deixa o código legível para as etapas seguintes.
+
+Este diário deve ser salvo como `Diario_RoboTrader_MultiAgent_v1.md` e atualizado a cada decisão fechada. Quando a seção 7 estiver completa, ela vira a especificação funcional formal do projeto.

@@ -1,0 +1,1908 @@
+//+------------------------------------------------------------------+
+//| RoboTrader_Salomao_v1_0.mq5                                      |
+//| Nome: RoboTrader Salomao                                         |
+//| Versao: 1.2 (bloco de seguranca D14)                        |
+//| Base: RoboTrader_MultiAgent_r4_3e_P1.mq5                         |
+//| Referencia: 1 Reis 3 (sabedoria para julgar)                     |
+//| Data de batismo: 16.11.2026                                      |
+//|                                                                  |
+//| O que e: Expert Advisor para MetaTrader 5. Decide entradas com   |
+//| filtro de tendencia em timeframe maior e gatilho de price action |
+//| em timeframe menor, e grava cada decisao em CSV.                 |
+//| Na pratica: nesta versao so mudam o nome, o cabecalho, o         |
+//| comentario de ordem e as descricoes dos inputs. A logica de      |
+//| trading e identica a r4.3e P1.                                   |
+//| Quando mexer: o cabecalho e so identificacao. Nao altere a       |
+//| logica aqui; mudancas de comportamento entram em versoes novas.  |
+//+------------------------------------------------------------------+
+#property copyright "RoboTrader_MultiAgent"
+#property strict
+
+// r4.3c: convencoes de log (nao alteram a logica de entrada, saida, lote ou bloqueio)
+#define CONVENCAO_SPREAD   "ask_bid_in_level_out_spread_embedded"
+
+//==================================================================
+// CONSTANTES
+//==================================================================
+#define SCHEMA_VERSION   1
+#define STATE_FILE       "Salomao_state_ACCOUNT.json"
+#define STATE_TMP        "Salomao_state_ACCOUNT.tmp"
+#define LOG_FILE         "Salomao_log_ACCOUNT.csv"
+#define LOCK_NAME        "RoboTrader_Lock"
+#define MAX_TICKETS      64
+#define PICO_SAVE_SEC    60
+#define MAX_SHADOWS      20000
+#define SIM_BALANCE_INICIAL 10000.0   // r4.3e P1, decisao 1 do PO
+
+//==================================================================
+// INPUTS (v1.0 Salomao: descricoes em portugues simples, RF5)
+// Padrao de cada input: O que e / Na pratica / Quando mexer.
+// Obs.: o MQL5 nao tem campo "comment" no input. A descricao curta
+// fica no comentario ao lado de cada linha (// ...).
+//==================================================================
+
+// O que e: numero que identifica as ordens do Salomao no MT5 e no historico.
+// Na pratica: ordens com magic 20261113 sao do Salomao. Padrao do Salomao: 20261113.
+// Quando mexer: so se rodar dois EAs na mesma conta; cada um precisa de um numero diferente.
+input long   InpMagicNumber           = 20261113;   // Identificacao das ordens (padrao Salomao: 20261113)
+
+// O que e: percentual do saldo arriscado em cada operacao (distancia ate o stop).
+// Na pratica: saldo de 10.000 USD com 0,5 = arrisco 50 USD no stop de cada trade.
+// Quando mexer: aumentar eleva o lote e a perda por trade; diminuir faz o contrario.
+input double InpRiskPercent           = 0.5;        // Risco por operacao (% do saldo)
+
+// O que e: perda diaria maxima em % sobre a base do dia, para bloquear novas entradas.
+// Na pratica: base de 10.000 USD com 2,0 = bloqueia se o equity cair para 9.800 USD no dia.
+// Quando mexer: valor menor para mais cedo em dia ruim; maior aceita mais perda no dia.
+input double InpMaxDailyDD            = 2.0;        // Perda diaria maxima (%) que bloqueia entradas
+
+// O que e: queda maxima em % sobre o pico de equity, para bloquear entradas.
+// Na pratica: pico de 10.000 USD com 5,0 = bloqueia em 9.500 USD. O bloqueio total
+// nao e liberado sozinho pelo reset diario.
+// Quando mexer: so depois de revisar o historico; o bloqueio total exige acao manual.
+input double InpMaxTotalDD            = 5.0;        // Queda maxima (%) sobre o pico que bloqueia de vez
+
+// O que e: numero maximo de entradas por dia.
+// Na pratica: com 2, depois de duas entradas o EA nao abre mais nada ate o dia seguinte.
+// Quando mexer: mais entradas aumentam a exposicao do dia; menos filtra mais.
+input int    InpMaxTradesPerDay       = 2;          // Entradas maximas por dia
+
+// O que e: chave entre simulacao (true) e envio de ordens reais (false).
+// Na pratica: com true, as operacoes ficam so no arquivo JSON e no CSV, sem ordem na corretora.
+// Quando mexer: so vire para false junto com InpEnableRealTrading=true e com a reconciliacao (D7/Q3) resolvida.
+input bool   InpDryRun                = true;       // Simulacao (true) ou envio real (false)
+
+// O que e: quantas vezes o ATR do M15 o spread pode chegar antes de bloquear a entrada.
+// Na pratica: com ATR de 2,00 e 0,10, o limite e 0,20 de preco; spread acima disso cancela o sinal.
+// Quando mexer: menor = mais rigido com spread alto; maior = aceita spreads mais largos.
+input double InpSpreadAtrMultiplier   = 0.10;       // Limite de spread em multiplos do ATR
+
+// NAO USADO no codigo atual. Reservado para reconciliacao de ordens reais (decisao D7).
+// O que e: intervalo planejado, em segundos, para conferir ordens reais contra o arquivo.
+// Na pratica: hoje este valor nao faz nada.
+// Quando mexer: nao mexer agora; so tera efeito quando a reconciliacao (Bloco F) for implementada.
+input int    InpReconcileIntervalSec  = 5;          // NAO USADO no codigo atual (reservado para D7)
+
+// O que e: tempo, em segundos, depois do qual uma trava de outra instancia e considerada abandonada.
+// Na pratica: se uma instancia ficar 10 s com a trava sem atualizar, a proxima assume.
+// Quando mexer: valor baixo pode liberar trava de instancia ainda ativa; alto atrasa a retomada apos queda.
+input int    InpLockTimeoutSec        = 10;         // Tempo (s) para considerar a trava abandonada
+
+// O que e: liga o bloqueio de entrada quando o swap noturno fica caro demais.
+// Na pratica: com true, se o swap custar mais de 20% do lucro esperado do TP, a entrada e bloqueada.
+// Quando mexer: false aceita operacoes com swap alto; util para comparar sem o filtro.
+// O limiar de 20% ainda e fixo no codigo (sera configuravel no Bloco D).
+input bool   InpSwapFilter            = true;       // Filtro de swap noturno (true liga)
+
+// O que e: hora do servidor em que o swap e cobrado (virada do dia para o calculo).
+// Na pratica: com 0, a virada acontece a meia-noite do servidor.
+// Quando mexer: so ajuste se o broker cobrar swap em outro horario; errar desalinha o calculo do swap.
+input int    InpRolloverHour          = 0;          // Hora do servidor em que o swap e cobrado
+
+// O que e: hora do servidor que marca o inicio de Londres. Usada so na estatistica de stops por faixa.
+// Na pratica: stops entre 10h e 14h (com NY em 15h) entram na faixa "londres" do relatorio.
+// Quando mexer: nao altera entradas nem saidas, so o relatorio. Deve ser menor que InpNYStartH.
+input int    InpLondonStartH          = 10;         // Hora de inicio de Londres (so relatorio)
+
+// O que e: hora do servidor que marca o inicio de Nova York. Usada so na estatistica de stops por faixa.
+// Na pratica: a partir de 15h (padrao) os stops entram na faixa "ny_tarde" do relatorio.
+// Quando mexer: nao altera operacoes, so o relatorio. Deve ser maior que InpLondonStartH.
+input int    InpNYStartH              = 15;         // Hora de inicio de NY (so relatorio)
+
+// O que e: desenha no grafico as operacoes simuladas (setas, SL, TP e resultado).
+// Na pratica: com true, cada trade aparece no grafico com a etiqueta de resultado.
+// Quando mexer: false deixa o grafico mais limpo; nao afeta nenhuma decisao.
+input bool   InpDrawTrades            = true;       // Desenhar operacoes no grafico
+
+// O que e: exige que o pin bar tenha corpo na direcao do sinal.
+// Na pratica: pin bar de alta so vale se o candle fechar acima da abertura.
+// Quando mexer: false aceita pin bar com corpo contrario (mais sinais, em geral mais fracos).
+//               Com true, o pin bar descartado vira apenas registro de sombra.
+input bool   InpPinBodyDirFilter      = true;       // Exigir corpo na direcao do pin bar
+
+// O que e: permissao para envio real. NAO E LIMITE DE POSICOES. Use InpMaxOpenPositions para isso.
+// Na pratica: so tem efeito com InpDryRun=false. Com os dois, o EA envia ordens a mercado com SL e TP.
+// Quando mexer: deixe false ate fechar Q3 e implementar a reconciliacao (RNF4).
+input bool   InpEnableRealTrading     = false;      // Permissao para envio real. NAO E LIMITE DE POSICOES. Use InpMaxOpenPositions para isso.
+
+// O que e: maximo de posicoes abertas ao mesmo tempo com este Magic Number (D14).
+// Na pratica: com 1, enquanto houver uma posicao aberta nenhuma outra entrada e enviada.
+// Quando mexer: aumentar permite mais posicoes simultaneas; sempre conferir o risco agregado.
+input int    InpMaxOpenPositions      = 1;          // Maximo de posicoes simultaneas permitidas com este Magic Number
+
+// O que e: risco total maximo, em % do saldo, somando todas as posicoes abertas (D14).
+// Na pratica: com 2,0 e saldo de 10.000 USD, o total de risco aberto nao pode passar de 200 USD.
+// Quando mexer: diminuir reduz a exposicao total; aumentar so depois de testar em M15/H4.
+input double InpMaxAggregateRiskPercent = 2.0;      // Risco maximo total em % do saldo somando todas as posicoes abertas
+
+
+//==================================================================
+// TIPOS E ESTADO GLOBAL
+//==================================================================
+struct ShadowTrade
+{
+   long     id;
+   int      tipo;           // 1 = compra, -1 = venda
+   datetime t_open;
+   double   entry;
+   // Definicao NOVA (com piso de ATR, spec 2.6)
+   double   dist_new;
+   double   sl_new;
+   double   tp_new;
+   int      st_new;         // 0 aberta, 1 SL, 2 TP
+   double   r_new;
+   bool     atr_floor;      // true se o piso de ATR foi o que definiu a distancia
+   // Definicao ANTIGA (sem piso de ATR, como no r4.2)
+   double   dist_old;
+   double   sl_old;
+   double   tp_old;
+   int      st_old;         // 0 aberta, 1 SL, 2 TP, 3 invalida (distancia <= 0)
+   double   r_old;
+   // Populacao A: registrada sem bloqueio e sem limite diario atingido
+   bool     pop_a;
+   double   spread_open;   // r4.3b: spread (preco) na abertura
+   datetime t_close;       // r4.3c: instante em que ambas as definicoes fecharam
+   datetime next_roll;     // r4.3c: proxima virada de swap (log)
+   double   swap_usd;      // r4.3c: swap acumulado por 1 lote de referencia (signed)
+   int      noites;        // r4.3c: viradas cobradas
+   int      triplo;        // r4.3c: 1 se houve virada tripla
+};
+
+struct RoboState
+{
+   int    schema_version;
+   long   account_login;
+   bool   modo_dryrun;
+   double saldo_inicial_conta;
+   double lucro_realizado_total_inicial;
+   double lucro_realizado_total;
+   double pico_equity;
+   double equity_inicio_dia;
+   string data_inicio_dia;
+   string data_inicio_dia_sim;   // r4.3e P1 desvio 2: dia do simbolo
+   double equity_inicio_dia_sim;  // r4.3e P1 desvio 2: base do dia do simbolo
+   int    trades_hoje;
+   double lucro_realizado_dia;
+   bool   block_trading;
+   string motivo_bloqueio;
+   int    n_tickets_reais;
+   long   tickets_reais[MAX_TICKETS];
+   int    n_tickets_simulados;
+   long   tickets_simulados[MAX_TICKETS];
+   string last_update_timestamp;
+   string instance_id;
+   string sim_owner_instance_id;
+
+   double   sim_balance;
+   double   sim_equity;
+   long     sim_next_id;
+   long     sim_ticket_id[MAX_TICKETS];
+   double   sim_ticket_preco_entrada[MAX_TICKETS];
+   double   sim_ticket_sl[MAX_TICKETS];
+   double   sim_ticket_tp[MAX_TICKETS];
+   double   sim_ticket_lote[MAX_TICKETS];
+   int      sim_ticket_tipo[MAX_TICKETS];
+   datetime sim_ticket_data_abertura[MAX_TICKETS];
+
+   long     sim_ticket_next_roll[MAX_TICKETS];
+   int      sim_ticket_noites[MAX_TICKETS];
+   int      sim_ticket_triplo[MAX_TICKETS];
+   double   sim_ticket_swap_usd[MAX_TICKETS];
+};
+
+RoboState g_state;
+bool      g_persist_enabled = false;
+bool      g_pico_dirty      = false;
+bool      g_save_pending    = false;
+datetime  g_last_save_time  = 0;
+string    g_my_instance_id  = "";
+
+// r4.3a: sombras
+ShadowTrade g_sh[];
+long   g_sh_next_id    = 1;
+long   g_disc_buy      = 0;   // descartados de compra (registrados, inclusive com bloqueio)
+long   g_disc_sell     = 0;   // descartados de venda
+long   g_sh_cheia      = 0;   // descartados nao guardados por falta de espaco
+
+// r4.3a: falhas de escrita de CSV (linhas que nao entraram em algum arquivo)
+long   g_log_perdido   = 0;
+
+// Resumo da execucao
+long   g_res_fechados = 0;
+long   g_res_cruzados = 0;
+double g_res_bruto    = 0.0;
+double g_res_swap     = 0.0;
+
+// Contadores do filtro de swap
+long   g_sw_avaliadas  = 0;
+long   g_sw_bloqueadas = 0;
+double g_sw_custo_sum  = 0.0;
+
+// SL e TP por hora do servidor e por faixa
+int g_sl_hora[24];
+int g_tp_hora[24];
+int g_sl_faixa[3];
+int g_tp_faixa[3];
+
+// Handles de indicadores
+int g_h_ema_h4  = INVALID_HANDLE;
+int g_h_atr_h4  = INVALID_HANDLE;
+int g_h_atr_m15 = INVALID_HANDLE;
+
+//==================================================================
+// ENUMS E ESTRUTURAS DE ANALISE
+//==================================================================
+enum ENUM_TREND
+{
+   TREND_UP   = 1,
+   TREND_DOWN = -1,
+   TREND_RANGE = 0
+};
+
+enum ENUM_SIGNAL
+{
+   SIGNAL_NONE = 0,
+   SIGNAL_BUY  = 1,
+   SIGNAL_SELL = -1
+};
+
+struct AnalysisResult
+{
+   ENUM_TREND  trend;
+   ENUM_SIGNAL signal;
+   double      sl_estrutural;
+   double      distancia_sl;
+   double      atr_m15;
+   double      preco_entrada;
+   // r4.3a: candidato a sombra, independente de haver sinal
+   bool        has_shadow;
+   int         sh_tipo;
+   double      sh_entry;
+   double      sh_sl;
+   double      sh_atr;
+};
+
+string g_asset_base      = "";
+double g_atr_mult_sl     = 0.0;
+double g_rr              = 0.0;
+double g_tick_value_loss = 0.0;
+double g_tick_size       = 0.0;
+double g_lock_owned      = 0.0;
+double g_comissao_usd_lote = 0.0; // r4.3d: comissao do simbolo, pela tabela explicita
+
+//==================================================================
+// LOG CSV (r4.3a: unificado + por simbolo, 5 tentativas)
+//==================================================================
+string SanitizeCSV(string s)
+{
+   StringReplace(s, ",", ";");
+   StringReplace(s, "\r", " ");
+   StringReplace(s, "\n", " ");
+   return s;
+}
+
+string SymbolLogFile()
+{
+   return "Salomao_log_" + _Symbol + ".csv";
+}
+
+// Escreve uma linha. Retorna false se nao conseguiu abrir o arquivo em 5 tentativas.
+bool WriteCsvRow(const string fname, const string ts, const string modulo,
+                 const string motivo, const string decisao,
+                 const string lote_s, const string preco_s, const string erro)
+{
+   int h = INVALID_HANDLE;
+   for(int t = 0; t < 5 && h == INVALID_HANDLE; t++)
+   {
+      h = FileOpen(fname, FILE_READ | FILE_WRITE | FILE_CSV | FILE_ANSI, ',');
+      if(h == INVALID_HANDLE) Sleep(50 * (1 << t));
+   }
+   if(h == INVALID_HANDLE) return false;
+
+   FileSeek(h, 0, SEEK_END);
+   if(FileSize(h) == 0)
+      FileWrite(h, "timestamp", "ativo", "modulo", "motivo", "decisao",
+                "lote_calculado", "preco_atual", "erro");
+
+   FileWrite(h, ts, _Symbol, modulo, motivo, decisao, lote_s, preco_s, erro);
+   FileClose(h);
+   return true;
+}
+
+void LogCSV(const string modulo, const string motivo, const string decisao,
+            const double lote, const double preco, const string erro = "")
+{
+   string ts = TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS);
+   string m  = SanitizeCSV(modulo);
+   string mo = SanitizeCSV(motivo);
+   string d  = SanitizeCSV(decisao);
+   string lt = DoubleToString(lote, 8);
+   string pr = DoubleToString(preco, _Digits);
+   string er = SanitizeCSV(erro);
+
+   if(!WriteCsvRow(LOG_FILE, ts, m, mo, d, lt, pr, er)) g_log_perdido++;
+   if(!WriteCsvRow(SymbolLogFile(), ts, m, mo, d, lt, pr, er)) g_log_perdido++;
+
+   Print("[", ts, "] ", _Symbol, " | ", modulo, " | ", motivo, " | ", decisao, " | ", erro);
+}
+
+//==================================================================
+// DESENHO NO GRAFICO
+//==================================================================
+string TradeObjName(const long id, const string suf) { return "RT_" + IntegerToString(id) + "_" + suf; }
+void DeleteTradeObj(const string name) { if(ObjectFind(0, name) >= 0) ObjectDelete(0, name); }
+
+void DrawOpenTrade(const int i)
+{
+   if(!InpDrawTrades) return;
+   long id = g_state.sim_ticket_id[i]; int tipo = g_state.sim_ticket_tipo[i];
+   datetime t0 = g_state.sim_ticket_data_abertura[i]; double pe = g_state.sim_ticket_preco_entrada[i];
+   double sl = g_state.sim_ticket_sl[i]; double tp = g_state.sim_ticket_tp[i]; datetime t1 = TimeCurrent();
+
+   string n_ent = TradeObjName(id, "ENT"); string n_sl = TradeObjName(id, "SL"); string n_tp = TradeObjName(id, "TP");
+   DeleteTradeObj(n_ent); DeleteTradeObj(n_sl); DeleteTradeObj(n_tp);
+
+   ENUM_OBJECT tipo_seta = (tipo == 1) ? OBJ_ARROW_BUY : OBJ_ARROW_SELL;
+   color cor_seta = (tipo == 1) ? clrLime : clrRed;
+
+   if(ObjectCreate(0, n_ent, tipo_seta, 0, t0, pe)) { ObjectSetInteger(0, n_ent, OBJPROP_COLOR, cor_seta); ObjectSetInteger(0, n_ent, OBJPROP_WIDTH, 2); }
+   if(ObjectCreate(0, n_sl, OBJ_TREND, 0, t0, sl, t1, sl)) { ObjectSetInteger(0, n_sl, OBJPROP_COLOR, clrTomato); ObjectSetInteger(0, n_sl, OBJPROP_STYLE, STYLE_DASH); ObjectSetInteger(0, n_sl, OBJPROP_RAY_RIGHT, false); ObjectSetInteger(0, n_sl, OBJPROP_BACK, true); }
+   if(ObjectCreate(0, n_tp, OBJ_TREND, 0, t0, tp, t1, tp)) { ObjectSetInteger(0, n_tp, OBJPROP_COLOR, clrDodgerBlue); ObjectSetInteger(0, n_tp, OBJPROP_STYLE, STYLE_DASH); ObjectSetInteger(0, n_tp, OBJPROP_RAY_RIGHT, false); ObjectSetInteger(0, n_tp, OBJPROP_BACK, true); }
+   ChartRedraw(0);
+}
+
+void DrawCloseTrade(const long id, const datetime t0, const int tipo, const double pe, const double sl, const double tp, const double preco_saida, const string motivo, const double liquido)
+{
+   if(!InpDrawTrades) return;
+   datetime t1 = TimeCurrent();
+   string n_sl = TradeObjName(id, "SL"); string n_tp = TradeObjName(id, "TP"); string n_fim = TradeObjName(id, "FIM"); string n_txt = TradeObjName(id, "TXT");
+   DeleteTradeObj(n_sl); DeleteTradeObj(n_tp);
+   if(ObjectCreate(0, n_sl, OBJ_TREND, 0, t0, sl, t1, sl)) { ObjectSetInteger(0, n_sl, OBJPROP_COLOR, clrTomato); ObjectSetInteger(0, n_sl, OBJPROP_STYLE, STYLE_DASH); ObjectSetInteger(0, n_sl, OBJPROP_RAY_RIGHT, false); }
+   if(ObjectCreate(0, n_tp, OBJ_TREND, 0, t0, tp, t1, tp)) { ObjectSetInteger(0, n_tp, OBJPROP_COLOR, clrDodgerBlue); ObjectSetInteger(0, n_tp, OBJPROP_STYLE, STYLE_DASH); ObjectSetInteger(0, n_tp, OBJPROP_RAY_RIGHT, false); }
+   DeleteTradeObj(n_fim);
+   ENUM_OBJECT tipo_fim = (motivo == "TP") ? OBJ_ARROW_CHECK : OBJ_ARROW_STOP;
+   color cor_fim = (motivo == "TP") ? clrDodgerBlue : clrTomato;
+   if(ObjectCreate(0, n_fim, tipo_fim, 0, t1, preco_saida)) ObjectSetInteger(0, n_fim, OBJPROP_COLOR, cor_fim);
+   DeleteTradeObj(n_txt);
+   if(ObjectCreate(0, n_txt, OBJ_TEXT, 0, t1, preco_saida))
+   {
+      string txt = "ID " + IntegerToString(id) + " " + motivo + " " + DoubleToString(liquido, 2) + " USD";
+      ObjectSetString(0, n_txt, OBJPROP_TEXT, txt); ObjectSetString(0, n_txt, OBJPROP_FONT, "Arial");
+      ObjectSetInteger(0, n_txt, OBJPROP_FONTSIZE, 8); ObjectSetInteger(0, n_txt, OBJPROP_COLOR, (liquido >= 0.0) ? clrLime : clrRed);
+   }
+   ChartRedraw(0);
+}
+
+void RedrawOpenTrades() { if(InpDrawTrades) for(int i = 0; i < g_state.n_tickets_simulados; i++) DrawOpenTrade(i); }
+
+//==================================================================
+// MODULO 10: SWAP
+//==================================================================
+datetime NextRolloverAfter(const datetime t)
+{
+   MqlDateTime dt; TimeToStruct(t, dt); dt.hour = InpRolloverHour; dt.min = 0; dt.sec = 0;
+   datetime cand = StructToTime(dt); if(cand <= t) cand += 86400; return cand;
+}
+bool IsTripleRollover(const datetime roll) { MqlDateTime dt; TimeToStruct(roll, dt); return (dt.day_of_week == (int)SymbolInfoInteger(_Symbol, SYMBOL_SWAP_ROLLOVER3DAYS)); }
+bool IsWeekendRollover(const datetime roll) { MqlDateTime dt; TimeToStruct(roll, dt); return (dt.day_of_week == 0 || dt.day_of_week == 6); }
+bool SwapModeSupported()
+{
+   long mode = SymbolInfoInteger(_Symbol, SYMBOL_SWAP_MODE);
+   return (mode == SYMBOL_SWAP_MODE_DISABLED || mode == SYMBOL_SWAP_MODE_POINTS || mode == SYMBOL_SWAP_MODE_CURRENCY_SYMBOL);
+}
+double SwapUsdPerLot(const double sw)
+{
+   long mode = SymbolInfoInteger(_Symbol, SYMBOL_SWAP_MODE);
+   if(mode == SYMBOL_SWAP_MODE_DISABLED) return 0.0;
+   if(mode == SYMBOL_SWAP_MODE_POINTS)
+   {
+      double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS); double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+      if(tv <= 0.0 || ts <= 0.0) return 0.0; double vpp = tv / ts;
+      return sw * SymbolInfoDouble(_Symbol, SYMBOL_POINT) * vpp;
+   }
+   if(mode == SYMBOL_SWAP_MODE_CURRENCY_SYMBOL) return sw;
+   return 0.0;
+}
+void LogSwapInfo()
+{
+   double sl = SymbolInfoDouble(_Symbol, SYMBOL_SWAP_LONG); double ss = SymbolInfoDouble(_Symbol, SYMBOL_SWAP_SHORT);
+   long mode = SymbolInfoInteger(_Symbol, SYMBOL_SWAP_MODE); long tri = SymbolInfoInteger(_Symbol, SYMBOL_SWAP_ROLLOVER3DAYS);
+   LogCSV("M10", "swap_info", "info", 0, 0, "mode=" + IntegerToString(mode) + " long=" + DoubleToString(sl, 4) + " short=" + DoubleToString(ss, 4) + " triplo_dow=" + IntegerToString(tri) + " rollover_h=" + IntegerToString(InpRolloverHour) + " usd_lote_long=" + DoubleToString(SwapUsdPerLot(sl), 4) + " usd_lote_short=" + DoubleToString(SwapUsdPerLot(ss), 4) + " sem_fds=on filtro=" + (InpSwapFilter ? "on" : "off"));
+}
+
+//==================================================================
+// MODULO 9: PERSISTENCIA (sem alteracao em relacao ao r4.2)
+//==================================================================
+string DayKey(const datetime t) { return TimeToString(t, TIME_DATE); }
+datetime StartOfServerDay() { MqlDateTime dt; TimeToStruct(TimeCurrent(), dt); dt.hour = 0; dt.min = 0; dt.sec = 0; return StructToTime(dt); }
+
+bool ScanHistoryMagic(const long magic, const datetime desde, double &lucro_total, double &lucro_desde, int &entradas_desde)
+{
+   lucro_total = 0.0; lucro_desde = 0.0; entradas_desde = 0;
+   if(!HistorySelect(0, TimeCurrent())) return false;
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong tk = HistoryDealGetTicket(i); if(tk == 0) continue;
+      if(HistoryDealGetInteger(tk, DEAL_MAGIC) != magic) continue;
+      datetime t = (datetime)HistoryDealGetInteger(tk, DEAL_TIME);
+      ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(tk, DEAL_ENTRY);
+      if(entry == DEAL_ENTRY_IN) { if(t >= desde) entradas_desde++; continue; }
+      if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+      {
+         double pnl = HistoryDealGetDouble(tk, DEAL_PROFIT) + HistoryDealGetDouble(tk, DEAL_COMMISSION) + HistoryDealGetDouble(tk, DEAL_SWAP);
+         lucro_total += pnl; if(t >= desde) lucro_desde += pnl;
+      }
+   }
+   return true;
+}
+
+int CountOpenPositionsMagic(const long magic)
+{
+   int n = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--) { ulong tk = PositionGetTicket(i); if(tk == 0) continue; if(PositionGetInteger(POSITION_MAGIC) == magic) n++; }
+   return n;
+}
+
+string BoolStr(const bool b) { return b ? "true" : "false"; }
+string JKeyStr(const string k, const string v) { return "  \"" + k + "\": \"" + v + "\",\n"; }
+string JKeyRaw(const string k, const string v) { return "  \"" + k + "\": " + v + ",\n"; }
+string JKeyStrLast(const string k, const string v) { return "  \"" + k + "\": \"" + v + "\"\n"; } // ultima chave: SEM virgula
+bool JsonHasKey(const string json, const string key) { return StringFind(json, "\"" + key + "\"") >= 0; }
+
+string JsonGetScalar(const string json, const string key)
+{
+   string pat = "\"" + key + "\""; int p = StringFind(json, pat); if(p < 0) return "";
+   p = StringFind(json, ":", p + StringLen(pat)); if(p < 0) return "";
+   string rest = StringSubstr(json, p + 1); StringTrimLeft(rest); if(StringLen(rest) == 0) return "";
+   if(StringGetCharacter(rest, 0) == '"') { int q = StringFind(rest, "\"", 1); if(q < 0) return ""; return StringSubstr(rest, 1, q - 1); }
+   int end = StringLen(rest); int c;
+   c = StringFind(rest, ","); if(c >= 0 && c < end) end = c;
+   c = StringFind(rest, "}"); if(c >= 0 && c < end) end = c;
+   c = StringFind(rest, "]"); if(c >= 0 && c < end) end = c;
+   string v = StringSubstr(rest, 0, end); StringTrimLeft(v); StringTrimRight(v); return v;
+}
+
+bool JsonGetLongArray(const string json, const string key, long &out[], int &n)
+{
+   n = 0; ArrayResize(out, 0); string pat = "\"" + key + "\""; int p = StringFind(json, pat); if(p < 0) return false;
+   int s = StringFind(json, "[", p); if(s < 0) return false; int e = StringFind(json, "]", s); if(e < 0) return false;
+   string inner = StringSubstr(json, s + 1, e - s - 1); string parts[]; int cnt = StringSplit(inner, ',', parts);
+   for(int i = 0; i < cnt; i++) { string t = parts[i]; StringTrimLeft(t); StringTrimRight(t); if(StringLen(t) == 0) continue; ArrayResize(out, n + 1); out[n] = StringToInteger(t); n++; }
+   return true;
+}
+bool JsonGetDoubleArray(const string json, const string key, double &out[], int &n)
+{
+   n = 0; ArrayResize(out, 0); string pat = "\"" + key + "\""; int p = StringFind(json, pat); if(p < 0) return false;
+   int s = StringFind(json, "[", p); if(s < 0) return false; int e = StringFind(json, "]", s); if(e < 0) return false;
+   string inner = StringSubstr(json, s + 1, e - s - 1); string parts[]; int cnt = StringSplit(inner, ',', parts);
+   for(int i = 0; i < cnt; i++) { string t = parts[i]; StringTrimLeft(t); StringTrimRight(t); if(StringLen(t) == 0) continue; ArrayResize(out, n + 1); out[n] = StringToDouble(t); n++; }
+   return true;
+}
+bool JsonGetIntArray(const string json, const string key, int &out[], int &n)
+{
+   n = 0; ArrayResize(out, 0); string pat = "\"" + key + "\""; int p = StringFind(json, pat); if(p < 0) return false;
+   int s = StringFind(json, "[", p); if(s < 0) return false; int e = StringFind(json, "]", s); if(e < 0) return false;
+   string inner = StringSubstr(json, s + 1, e - s - 1); string parts[]; int cnt = StringSplit(inner, ',', parts);
+   for(int i = 0; i < cnt; i++) { string t = parts[i]; StringTrimLeft(t); StringTrimRight(t); if(StringLen(t) == 0) continue; ArrayResize(out, n + 1); out[n] = (int)StringToInteger(t); n++; }
+   return true;
+}
+
+double SimFloatingPnl();
+void StateClear(RoboState &s);
+// ---- r4.3e P1: JSON do simbolo (9.2.1) ----
+string SimFileName() { return "Salomao_sim_" + g_asset_base + ".json"; }
+string SimTmpName()  { return "Salomao_sim_" + g_asset_base + ".tmp"; }
+
+string StateToSymJson(const RoboState &s)
+{
+   string j = "{\n";
+   j += JKeyRaw("schema_version", IntegerToString(s.schema_version));
+   j += JKeyStr("symbol", g_asset_base);
+   j += JKeyRaw("modo_dryrun", BoolStr(s.modo_dryrun));
+   j += JKeyRaw("sim_balance", DoubleToString(s.sim_balance, 8));
+   j += JKeyRaw("sim_equity", DoubleToString(s.sim_equity, 8));
+   j += JKeyRaw("sim_next_id", IntegerToString(s.sim_next_id));
+   j += JKeyRaw("trades_hoje", IntegerToString(s.trades_hoje));
+   j += JKeyRaw("lucro_realizado_dia", DoubleToString(s.lucro_realizado_dia, 8));
+   j += JKeyRaw("lucro_realizado_total", DoubleToString(s.lucro_realizado_total, 8));
+   j += JKeyRaw("data_inicio_dia", "\"" + s.data_inicio_dia_sim + "\"");
+   j += JKeyRaw("equity_inicio_dia", DoubleToString(s.equity_inicio_dia_sim, 8));
+   j += JKeyRaw("BLOCK_TRADING", BoolStr(s.block_trading));
+   j += JKeyStr("motivo_bloqueio", s.motivo_bloqueio);
+   j += "  \"tickets_simulados\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.tickets_simulados[i]); } j += "],\n";
+   j += "  \"sim_ticket_id\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.sim_ticket_id[i]); } j += "],\n";
+   j += "  \"sim_ticket_preco_entrada\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += DoubleToString(s.sim_ticket_preco_entrada[i], 8); } j += "],\n";
+   j += "  \"sim_ticket_sl\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += DoubleToString(s.sim_ticket_sl[i], 8); } j += "],\n";
+   j += "  \"sim_ticket_tp\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += DoubleToString(s.sim_ticket_tp[i], 8); } j += "],\n";
+   j += "  \"sim_ticket_lote\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += DoubleToString(s.sim_ticket_lote[i], 8); } j += "],\n";
+   j += "  \"sim_ticket_tipo\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.sim_ticket_tipo[i]); } j += "],\n";
+   j += "  \"sim_ticket_data_abertura\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString((long)s.sim_ticket_data_abertura[i]); } j += "],\n";
+   j += "  \"sim_ticket_next_roll\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.sim_ticket_next_roll[i]); } j += "],\n";
+   j += "  \"sim_ticket_noites\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.sim_ticket_noites[i]); } j += "],\n";
+   j += "  \"sim_ticket_triplo\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += IntegerToString(s.sim_ticket_triplo[i]); } j += "],\n";
+   j += "  \"sim_ticket_swap_usd\": ["; for(int i = 0; i < s.n_tickets_simulados; i++) { if(i > 0) j += ", "; j += DoubleToString(s.sim_ticket_swap_usd[i], 8); } j += "],\n";
+   j += "  \"tickets_reais\": ["; for(int i = 0; i < s.n_tickets_reais; i++) { if(i > 0) j += ", "; j += IntegerToString(s.tickets_reais[i]); } j += "],\n";
+   j += JKeyStr("last_update_timestamp", s.last_update_timestamp);
+   j += JKeyStr("instance_id", s.instance_id);
+   j += JKeyRaw("pnl_flutuante", DoubleToString(SimFloatingPnl(), 8));
+   j += "  \"preco_marcacao\": " + DoubleToString(SymbolInfoDouble(_Symbol, SYMBOL_BID), _Digits) + "\n";
+   j += "}\n";
+   return j;
+}
+
+// ---- r4.3e P1: JSON da conta (9.2.2, Decisoes A e B): sem sim_balance agregado ----
+string StateToAccJson(const RoboState &s)
+{
+   string j = "{\n";
+   j += JKeyRaw("schema_version", IntegerToString(s.schema_version));
+   j += JKeyRaw("account_login", IntegerToString(s.account_login));
+   j += JKeyRaw("modo_dryrun", BoolStr(s.modo_dryrun));
+   j += JKeyRaw("saldo_inicial_conta", DoubleToString(s.saldo_inicial_conta, 8));
+   j += JKeyRaw("pico_equity", DoubleToString(s.pico_equity, 8));
+   j += JKeyRaw("data_inicio_dia_conta", "\"" + s.data_inicio_dia + "\"");
+   j += JKeyRaw("equity_inicio_dia_conta", DoubleToString(s.equity_inicio_dia, 8));
+   j += JKeyRaw("BLOCK_TRADING_conta", BoolStr(s.block_trading));
+   j += JKeyStr("motivo_bloqueio_conta", s.motivo_bloqueio);
+   j += JKeyRaw("base_dia_conta", DoubleToString(s.equity_inicio_dia, 8));
+   j += JKeyStr("instancia_" + g_asset_base, s.instance_id);
+   j += JKeyStr("last_update_timestamp_" + g_asset_base, s.last_update_timestamp);
+   j += "  \"sim_owner_instance_id\": \"" + s.sim_owner_instance_id + "\"\n";
+   j += "}\n";
+   return j;
+}
+
+// Parse do arquivo do simbolo. Campos de conta nao sao lidos aqui.
+bool ParseSymJson(const string json, RoboState &s)
+{
+   if(!JsonHasKey(json, "sim_balance") || StringFind(json, "}") < 0) return false;
+   s.sim_balance = StringToDouble(JsonGetScalar(json, "sim_balance"));
+   s.sim_equity = StringToDouble(JsonGetScalar(json, "sim_equity"));
+   s.sim_next_id = StringToInteger(JsonGetScalar(json, "sim_next_id"));
+   s.trades_hoje = (int)StringToInteger(JsonGetScalar(json, "trades_hoje"));
+   s.lucro_realizado_dia = StringToDouble(JsonGetScalar(json, "lucro_realizado_dia"));
+   s.lucro_realizado_total = StringToDouble(JsonGetScalar(json, "lucro_realizado_total"));
+   s.data_inicio_dia_sim = JsonGetScalar(json, "data_inicio_dia");
+   s.equity_inicio_dia_sim = StringToDouble(JsonGetScalar(json, "equity_inicio_dia"));
+   long tmp[]; int n = 0;
+   if(!JsonGetLongArray(json, "sim_ticket_id", tmp, n) || n > MAX_TICKETS) return false;
+   s.n_tickets_simulados = n;
+   for(int i = 0; i < n; i++) s.sim_ticket_id[i] = tmp[i];
+   double d[]; int nd = 0;
+   if(JsonGetDoubleArray(json, "sim_ticket_preco_entrada", d, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_preco_entrada[i] = d[i];
+   if(JsonGetDoubleArray(json, "sim_ticket_sl", d, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_sl[i] = d[i];
+   if(JsonGetDoubleArray(json, "sim_ticket_tp", d, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_tp[i] = d[i];
+   if(JsonGetDoubleArray(json, "sim_ticket_lote", d, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_lote[i] = d[i];
+   int ti[];
+   if(JsonGetIntArray(json, "sim_ticket_tipo", ti, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_tipo[i] = ti[i];
+   long tdt[];
+   if(JsonGetLongArray(json, "sim_ticket_data_abertura", tdt, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_data_abertura[i] = (datetime)tdt[i];
+   long troll[];
+   if(JsonGetLongArray(json, "sim_ticket_next_roll", troll, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_next_roll[i] = troll[i];
+   else for(int i = 0; i < n; i++) s.sim_ticket_next_roll[i] = (long)NextRolloverAfter(s.sim_ticket_data_abertura[i]);
+   if(JsonGetIntArray(json, "sim_ticket_noites", ti, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_noites[i] = ti[i];
+   if(JsonGetIntArray(json, "sim_ticket_triplo", ti, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_triplo[i] = ti[i];
+   if(JsonGetDoubleArray(json, "sim_ticket_swap_usd", d, nd) && nd == n) for(int i = 0; i < n; i++) s.sim_ticket_swap_usd[i] = d[i];
+   long tr[];
+   if(JsonGetLongArray(json, "tickets_reais", tr, nd) && nd <= MAX_TICKETS) { s.n_tickets_reais = nd; for(int i = 0; i < nd; i++) s.tickets_reais[i] = tr[i]; }
+   if(s.sim_next_id < 1) s.sim_next_id = 1;
+   return true;
+}
+
+// Parse do arquivo da conta. Campos de simulacao nao sao lidos aqui.
+bool ParseAccJson(const string json, RoboState &s)
+{
+   if(!JsonHasKey(json, "pico_equity") || !JsonHasKey(json, "BLOCK_TRADING_conta") || StringFind(json, "}") < 0) return false;
+   if((int)StringToInteger(JsonGetScalar(json, "schema_version")) != SCHEMA_VERSION) return false;
+   s.account_login = StringToInteger(JsonGetScalar(json, "account_login"));
+   s.modo_dryrun = (JsonGetScalar(json, "modo_dryrun") == "true");
+   s.saldo_inicial_conta = StringToDouble(JsonGetScalar(json, "saldo_inicial_conta"));
+   s.pico_equity = StringToDouble(JsonGetScalar(json, "pico_equity"));
+   s.data_inicio_dia = JsonGetScalar(json, "data_inicio_dia_conta");
+   s.equity_inicio_dia = StringToDouble(JsonGetScalar(json, "equity_inicio_dia_conta"));
+   s.block_trading = (JsonGetScalar(json, "BLOCK_TRADING_conta") == "true");
+   s.motivo_bloqueio = JsonGetScalar(json, "motivo_bloqueio_conta");
+   s.sim_owner_instance_id = JsonGetScalar(json, "sim_owner_instance_id");
+   return true;
+}
+
+
+void StateClear(RoboState &s)
+{
+   s.schema_version = SCHEMA_VERSION; s.account_login = 0; s.modo_dryrun = true; s.saldo_inicial_conta = 0.0;
+   s.lucro_realizado_total_inicial = 0.0; s.lucro_realizado_total = 0.0; s.pico_equity = 0.0; s.equity_inicio_dia = 0.0;
+   s.data_inicio_dia = ""; s.data_inicio_dia_sim = ""; s.equity_inicio_dia_sim = 0.0; s.trades_hoje = 0; s.lucro_realizado_dia = 0.0; s.block_trading = false; s.motivo_bloqueio = "";
+   s.n_tickets_reais = 0; s.n_tickets_simulados = 0; s.last_update_timestamp = ""; s.instance_id = ""; s.sim_owner_instance_id = "";
+   s.sim_balance = 0.0; s.sim_equity = 0.0; s.sim_next_id = 1;
+   ArrayInitialize(s.tickets_reais, 0); ArrayInitialize(s.tickets_simulados, 0); ArrayInitialize(s.sim_ticket_id, 0);
+   ArrayInitialize(s.sim_ticket_preco_entrada, 0.0); ArrayInitialize(s.sim_ticket_sl, 0.0); ArrayInitialize(s.sim_ticket_tp, 0.0);
+   ArrayInitialize(s.sim_ticket_lote, 0.0); ArrayInitialize(s.sim_ticket_tipo, 0); ArrayInitialize(s.sim_ticket_data_abertura, 0);
+   ArrayInitialize(s.sim_ticket_next_roll, 0); ArrayInitialize(s.sim_ticket_noites, 0); ArrayInitialize(s.sim_ticket_triplo, 0); ArrayInitialize(s.sim_ticket_swap_usd, 0.0);
+}
+
+
+
+bool ReadTextFile(const string name, string &out)
+{
+   out = ""; int h = FileOpen(name, FILE_READ | FILE_BIN); if(h == INVALID_HANDLE) return false;
+   long sz = (long)FileSize(h); uchar buf[]; ArrayResize(buf, (int)sz); if(sz > 0) FileReadArray(h, buf, 0, (int)sz);
+   FileClose(h); out = CharArrayToString(buf, 0, (int)sz); return true;
+}
+bool WriteRawFile(const string name, const string text)
+{
+   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI); if(h == INVALID_HANDLE) return false;
+   uint written = FileWriteString(h, text); FileClose(h); return (written > 0);
+}
+bool WriteJsonAtomic(const string fin, const string ftmp, const string json)
+{
+   if(!WriteRawFile(ftmp, json)) return false;
+   string chk = "";
+   if(!ReadTextFile(ftmp, chk) || StringFind(chk, "schema_version") < 0 || StringFind(chk, "}") < 0)
+   { FileDelete(ftmp); return false; }
+   if(!WriteRawFile(fin, json)) return false;
+   FileDelete(ftmp);
+   return true;
+}
+
+bool StateCreate(RoboState &s)
+{
+   StateClear(s); datetime inicio_dia = StartOfServerDay(); double lucro_total = 0.0, lucro_dia = 0.0; int entradas_dia = 0;
+   bool hist_ok = ScanHistoryMagic(InpMagicNumber, inicio_dia, lucro_total, lucro_dia, entradas_dia);
+   s.account_login = AccountInfoInteger(ACCOUNT_LOGIN); s.modo_dryrun = InpDryRun; s.saldo_inicial_conta = AccountInfoDouble(ACCOUNT_BALANCE);
+   s.lucro_realizado_total_inicial = lucro_total; s.lucro_realizado_total = lucro_total; s.pico_equity = AccountInfoDouble(ACCOUNT_BALANCE);
+   s.equity_inicio_dia = AccountInfoDouble(ACCOUNT_EQUITY); s.data_inicio_dia = DayKey(TimeCurrent()); s.trades_hoje = entradas_dia;
+   s.lucro_realizado_dia = lucro_dia; s.last_update_timestamp = TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS); s.instance_id = g_my_instance_id;
+   s.sim_balance = SIM_BALANCE_INICIAL; s.sim_equity = s.sim_balance; s.sim_next_id = 1; s.sim_owner_instance_id = "";
+   s.data_inicio_dia_sim = s.data_inicio_dia; s.equity_inicio_dia_sim = s.sim_balance;
+   if(!hist_ok) { s.block_trading = true; s.motivo_bloqueio = "reconciliacao"; LogCSV("M9", "criacao_json", "bloqueado", 0, 0, "HistorySelect falhou"); return true; }
+   if(CountOpenPositionsMagic(InpMagicNumber) > 0) { s.block_trading = true; s.motivo_bloqueio = "reconciliacao"; LogCSV("M9", "criacao_json", "bloqueado", 0, 0, "posicoes abertas do magic sem JSON"); }
+   return true;
+}
+
+bool LoadStateFromDisk(RoboState &d)
+{
+   StateClear(d);
+   string a = "";
+   if(!FileIsExist(STATE_FILE) || !ReadTextFile(STATE_FILE, a)) return false;
+   if(!ParseAccJson(a, d)) return false;
+   string b = "";
+   if(FileIsExist(SimFileName()) && ReadTextFile(SimFileName(), b)) ParseSymJson(b, d);
+   return true;
+}
+
+// r4.3e P1 (decisoes 1, 2, 3): soma dos sim_balance dos arquivos de simbolo PRESENTES.
+// Cache de 5 s para os arquivos de outros simbolos; o simbolo proprio e sempre da memoria.
+double g_agg_sb[3]; double g_agg_pf[3]; bool g_agg_ok[3]; datetime g_agg_t = 0;
+void AggregateSimBalance(double &total_sim, double &total_float, int &n_presentes)
+{
+   string bases[3]; bases[0] = "XAUUSD"; bases[1] = "US30"; bases[2] = "US100";
+   if(TimeCurrent() - g_agg_t >= 5)
+   {
+      for(int k = 0; k < 3; k++)
+      {
+         g_agg_ok[k] = false; g_agg_sb[k] = 0.0; g_agg_pf[k] = 0.0;
+         if(bases[k] == g_asset_base) continue;
+         string f = "Salomao_sim_" + bases[k] + ".json", t = "";
+         if(!FileIsExist(f) || !ReadTextFile(f, t)) continue;
+         datetime ts = StringToTime(JsonGetScalar(t, "last_update_timestamp"));
+         long idade = (long)(TimeCurrent() - ts);
+         if(ts <= 0 || idade > 300)
+         {
+            LogCSV("M8", "agregado", "simbolo_defasado", 0, 0, "simbolo=" + bases[k] + " idade=" + IntegerToString(idade) + "s");
+            continue;
+         }
+         g_agg_sb[k] = StringToDouble(JsonGetScalar(t, "sim_balance"));
+         g_agg_pf[k] = StringToDouble(JsonGetScalar(t, "pnl_flutuante"));
+         g_agg_ok[k] = true;
+      }
+      g_agg_t = TimeCurrent();
+   }
+   total_sim = 0.0; total_float = 0.0; n_presentes = 0;
+   for(int k = 0; k < 3; k++)
+   {
+      if(bases[k] == g_asset_base)
+      {
+         total_sim += g_state.sim_balance;
+         total_float += g_state.sim_balance + SimFloatingPnl();
+         n_presentes++;
+      }
+      else if(g_agg_ok[k])
+      {
+         total_sim += g_agg_sb[k];
+         total_float += g_agg_sb[k] + g_agg_pf[k];
+         n_presentes++;
+      }
+   }
+}
+
+void LockEnsureExists() { if(!GlobalVariableCheck(LOCK_NAME)) GlobalVariableSet(LOCK_NAME, 0.0); }
+bool LockAcquire()
+{
+   if(g_lock_owned > 0.0) return true; LockEnsureExists(); double now = (double)TimeGMT();
+   if(GlobalVariableSetOnCondition(LOCK_NAME, now, 0.0)) { g_lock_owned = now; return true; }
+   double held = GlobalVariableGet(LOCK_NAME);
+   if(held > 0.0 && (now - held) > InpLockTimeoutSec) { if(GlobalVariableSetOnCondition(LOCK_NAME, now, held)) { LogCSV("M9", "lock_orfao", "liberado", 0, 0, "instance=" + g_my_instance_id + " idade_s=" + DoubleToString(now - held, 0)); g_lock_owned = now; return true; } }
+   return false;
+}
+void LockRelease()
+{
+   if(g_lock_owned <= 0.0) return;
+   if(!GlobalVariableSetOnCondition(LOCK_NAME, 0.0, g_lock_owned)) LogCSV("M9", "lock_perdido", "alerta", 0, 0, "instance=" + g_my_instance_id + " lock quebrado");
+   g_lock_owned = 0.0;
+}
+
+int BlockRank(const string m)
+{
+   if(m == "manual") return 5; if(m == "total") return 4;
+   if(m == "reconciliacao" || m == "json_invalido" || m == "escrita_concorrente" || m == "lock_falha") return 3;
+   if(m == "diario") return 2; return 0;
+}
+
+void MergeAccount(RoboState &mem, const RoboState &disk)
+{
+   mem.saldo_inicial_conta = disk.saldo_inicial_conta;
+   mem.pico_equity = MathMax(mem.pico_equity, disk.pico_equity);
+   if(disk.data_inicio_dia > mem.data_inicio_dia)
+   { mem.data_inicio_dia = disk.data_inicio_dia; mem.equity_inicio_dia = disk.equity_inicio_dia; }
+   if(StringLen(disk.sim_owner_instance_id) > 0) mem.sim_owner_instance_id = disk.sim_owner_instance_id;
+   bool disk_bloq = disk.block_trading;
+   if(disk_bloq && disk.motivo_bloqueio == "diario" && disk.data_inicio_dia != mem.data_inicio_dia) disk_bloq = false;
+   int rank_mem = mem.block_trading ? BlockRank(mem.motivo_bloqueio) : 0;
+   int rank_disk = disk_bloq ? BlockRank(disk.motivo_bloqueio) : 0;
+   if(rank_disk > rank_mem) { mem.block_trading = true; mem.motivo_bloqueio = disk.motivo_bloqueio; }
+}
+
+bool SaveState()
+{
+   if(!g_persist_enabled) return false;
+   bool we_locked = (g_lock_owned <= 0.0);
+   if(!LockAcquire()) { g_save_pending = true; LogCSV("M9", "save_adiado", "aguardando_lock", 0, 0, "instance=" + g_my_instance_id); return false; }
+   if(FileIsExist(STATE_FILE))
+   {
+      string raw = ""; RoboState disk;
+      if(!ReadTextFile(STATE_FILE, raw) || !ParseAccJson(raw, disk))
+      {
+         g_state.block_trading = true; g_state.motivo_bloqueio = "json_invalido"; g_persist_enabled = false;
+         LogCSV("M9", "escrita_json", "bloqueado", 0, 0, "arquivo da conta corrompido; nao sobrescrito");
+         if(we_locked) LockRelease();
+         return false;
+      }
+      MergeAccount(g_state, disk);
+   }
+   g_state.last_update_timestamp = TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS);
+   g_state.instance_id = g_my_instance_id;
+   bool ok_conta = WriteJsonAtomic(STATE_FILE, STATE_TMP, StateToAccJson(g_state));
+   bool ok_sim   = WriteJsonAtomic(SimFileName(), SimTmpName(), StateToSymJson(g_state));
+   if(we_locked) LockRelease();
+   if(!ok_conta || !ok_sim)
+   {
+      g_state.block_trading = true; g_state.motivo_bloqueio = "json_invalido"; g_save_pending = true;
+      LogCSV("M9", "escrita_json", "falha", 0, 0, "conta=" + (ok_conta ? "ok" : "falha") + " simbolo=" + (ok_sim ? "ok" : "falha"));
+      return false;
+   }
+   bool is_throttle = (g_pico_dirty && (TimeCurrent() - g_last_save_time >= PICO_SAVE_SEC));
+   g_pico_dirty = false; g_save_pending = false; g_last_save_time = TimeCurrent();
+   if(is_throttle) LogCSV("M9", "pico_save", "throttle", 0, g_state.pico_equity, "sucesso");
+   return true;
+}
+
+// r4.3e P1, desvio 1 (9.6.2): reset da conta em secao critica estrita.
+// Lock -> Reler -> Comparar -> Resetar -> Gravar -> Log -> Unlock. Timeout de 30 s.
+bool AccountDailyResetCritical()
+{
+   string hoje = DayKey(TimeCurrent());
+   if(g_state.data_inicio_dia == hoje) return false;     // caminho rapido em memoria
+   bool got = false;
+   for(int t = 0; t < 150 && !got; t++)                  // 150 x 200 ms = 30 s
+   {
+      if(LockAcquire()) got = true; else Sleep(200);
+   }
+   if(!got)
+   {
+      LogCSV("M9", "reset_conta", "lock_timeout", 0, 0, "reset adiado para o proximo tick");
+      return false;
+   }
+   bool mudou = false;
+   string raw = ""; RoboState disk;
+   if(FileIsExist(STATE_FILE) && ReadTextFile(STATE_FILE, raw) && ParseAccJson(raw, disk))
+   {
+      if(disk.data_inicio_dia == hoje)
+      {
+         // outra instancia ja resetou: adota o dia e a base do disco
+         g_state.data_inicio_dia = disk.data_inicio_dia;
+         g_state.equity_inicio_dia = disk.equity_inicio_dia;
+         if(g_state.block_trading && g_state.motivo_bloqueio == "diario_conta") { g_state.block_trading = false; g_state.motivo_bloqueio = ""; }
+         LogCSV("M9", "reset_conta", "ja_resetado", 0, 0, "dia=" + hoje);
+      }
+      else
+      {
+         g_state.data_inicio_dia = hoje;
+         g_state.equity_inicio_dia = g_state.modo_dryrun ? g_state.sim_balance : AccountInfoDouble(ACCOUNT_EQUITY);
+         if(g_state.block_trading && (g_state.motivo_bloqueio == "diario" || g_state.motivo_bloqueio == "diario_conta"))
+         { g_state.block_trading = false; g_state.motivo_bloqueio = ""; }
+         WriteJsonAtomic(STATE_FILE, STATE_TMP, StateToAccJson(g_state));
+         LogCSV("M9", "reset_conta", "aplicado", 0, 0, "nova data: " + hoje);
+         mudou = true;
+      }
+   }
+   else
+   {
+      LogCSV("M9", "reset_conta", "arquivo_ilegivel", 0, 0, "reset local sem gravacao");
+      g_state.data_inicio_dia = hoje;
+      g_state.equity_inicio_dia = g_state.modo_dryrun ? g_state.sim_balance : AccountInfoDouble(ACCOUNT_EQUITY);
+      mudou = true;
+   }
+   LockRelease();
+   return mudou;
+}
+
+// Reset do simbolo (9.6.1): zera trades e lucro do dia e grava a base do dia do simbolo.
+bool ApplyDailyReset(RoboState &s)
+{
+   string hoje = DayKey(TimeCurrent());
+   bool mudou = false;
+   if(s.data_inicio_dia_sim != hoje)
+   {
+      s.data_inicio_dia_sim = hoje; s.trades_hoje = 0; s.lucro_realizado_dia = 0.0;
+      s.equity_inicio_dia_sim = s.modo_dryrun ? s.sim_balance : AccountInfoDouble(ACCOUNT_EQUITY);
+      LogCSV("M9", "reset_diario", "simbolo_aplicado", 0, 0, "nova data: " + hoje);
+      mudou = true;
+   }
+   if(AccountDailyResetCritical()) mudou = true;
+   return mudou;
+}
+
+void SetCorruptBlock(const string detalhe) { StateClear(g_state); g_state.block_trading = true; g_state.motivo_bloqueio = "json_invalido"; g_persist_enabled = false; LogCSV("M9", "leitura_json", "bloqueado", 0, 0, detalhe); }
+
+int InitPersistence()
+{
+   long login = AccountInfoInteger(ACCOUNT_LOGIN);
+   // recuperacao de .tmp (conta e simbolo)
+   if(FileIsExist(STATE_TMP))
+   {
+      string t = ""; RoboState tmp_s;
+      if(ReadTextFile(STATE_TMP, t) && ParseAccJson(t, tmp_s) && WriteRawFile(STATE_FILE, t))
+      { FileDelete(STATE_TMP); LogCSV("M9", "recuperacao_tmp", "restaurado", 0, 0, "conta"); }
+      else { SetCorruptBlock("tmp da conta incompleto"); return INIT_SUCCEEDED; }
+   }
+   if(FileIsExist(SimTmpName()))
+   {
+      string t = ""; RoboState tmp_s;
+      if(ReadTextFile(SimTmpName(), t) && ParseSymJson(t, tmp_s) && WriteRawFile(SimFileName(), t))
+      { FileDelete(SimTmpName()); LogCSV("M9", "recuperacao_tmp", "restaurado", 0, 0, "simbolo"); }
+      else { SetCorruptBlock("tmp do simbolo incompleto"); return INIT_SUCCEEDED; }
+   }
+   LogCSV("M0", "init", "symbol=" + g_asset_base, 0, 0, "arquivo=" + SimFileName());
+   LogCSV("M0", "init", "conta", 0, 0, "arquivo=" + STATE_FILE);
+
+   if(!FileIsExist(STATE_FILE))
+   {
+      StateCreate(g_state);
+      g_persist_enabled = true;
+      SaveState();
+      LogCSV("M9", "criacao_json", "criado", 0, 0, "conta e simbolo " + g_asset_base);
+   }
+   else
+   {
+      string raw = "";
+      StateClear(g_state);
+      if(!ReadTextFile(STATE_FILE, raw) || !ParseAccJson(raw, g_state))
+      { SetCorruptBlock("arquivo da conta ilegivel"); return INIT_SUCCEEDED; }
+      if(g_state.account_login != login) { LogCSV("M9", "leitura_json", "abortado", 0, 0, "conta de outro login"); return INIT_FAILED; }
+      if(FileIsExist(SimFileName()))
+      {
+         string b = "";
+         if(!ReadTextFile(SimFileName(), b) || !ParseSymJson(b, g_state))
+         { SetCorruptBlock("arquivo do simbolo ilegivel"); return INIT_SUCCEEDED; }
+      }
+      else
+      {
+         g_state.sim_balance = SIM_BALANCE_INICIAL; g_state.sim_equity = g_state.sim_balance;
+         g_state.sim_next_id = 1; g_state.n_tickets_simulados = 0; g_state.trades_hoje = 0;
+         g_state.lucro_realizado_dia = 0.0;
+         g_state.data_inicio_dia_sim = DayKey(TimeCurrent()); g_state.equity_inicio_dia_sim = g_state.sim_balance;
+         LogCSV("M9", "criacao_json", "simbolo_criado", 0, 0, SimFileName());
+      }
+      g_persist_enabled = true;
+      // Anexo B: divergencia de modo nao aborta; registra
+      if(g_state.modo_dryrun != InpDryRun)
+         LogCSV("M0", "init", "modo_divergente", 0, 0, "modo_json=" + BoolStr(g_state.modo_dryrun) + " modo_input=" + BoolStr(InpDryRun) + " divergencia=true");
+      g_state.modo_dryrun = InpDryRun;
+      if(ApplyDailyReset(g_state)) SaveState();
+      LogCSV("M9", "leitura_json", "carregado", 0, 0, "");
+   }
+   // P1-T7: owner e agregado iniciais
+   double s_agg = 0.0, f_agg = 0.0; int n_pres = 0;
+   AggregateSimBalance(s_agg, f_agg, n_pres);
+   LogCSV("M0", "init", "owner=" + g_state.sim_owner_instance_id, 0, 0, "arquivo_conta=" + STATE_FILE);
+   LogCSV("M0", "init", "sim_balance_inicial=" + DoubleToString(SIM_BALANCE_INICIAL, 0), 0, 0,
+          "agregado_inicial=" + DoubleToString(s_agg, 2) + " agregado_arquivos_presentes=" + IntegerToString(n_pres));
+   return INIT_SUCCEEDED;
+}
+
+//==================================================================
+// MODULO 8: CONFORMIDADE
+//==================================================================
+double ConsistencyFactor()
+{
+   if(g_state.saldo_inicial_conta <= 0.0) return 1.0;
+   if(g_state.lucro_realizado_total <= 0.02 * g_state.saldo_inicial_conta) return 1.0;
+   if(g_state.lucro_realizado_dia > 0.40 * g_state.lucro_realizado_total) return 0.5;
+   return 1.0;
+}
+
+double SimFloatingPnl()
+{
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS); double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_value <= 0 || tick_size <= 0) return 0.0; double vpp = tick_value / tick_size;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID); double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK); double total = 0.0;
+   for(int i = 0; i < g_state.n_tickets_simulados; i++) { double marca = (g_state.sim_ticket_tipo[i] == 1) ? bid : ask; total += (marca - g_state.sim_ticket_preco_entrada[i]) * g_state.sim_ticket_tipo[i] * g_state.sim_ticket_lote[i] * vpp; }
+   return total;
+}
+double EquityFloatingForRisk()
+{
+   if(g_state.modo_dryrun) { double s, f; int n; AggregateSimBalance(s, f, n); return f; }
+   return AccountInfoDouble(ACCOUNT_EQUITY);
+}
+double EquityClosedForRisk()
+{
+   if(g_state.modo_dryrun) { double s, f; int n; AggregateSimBalance(s, f, n); return s; }
+   return AccountInfoDouble(ACCOUNT_BALANCE);
+}
+
+void Module8Evaluate(const double equity_flut, const double equity_fechado)
+{
+   if(equity_fechado <= 0.0) return;
+   if(equity_fechado > g_state.pico_equity) { g_state.pico_equity = equity_fechado; g_pico_dirty = true; }
+   if(g_state.pico_equity > 0.0 && equity_fechado <= g_state.pico_equity * (1.0 - InpMaxTotalDD / 100.0))
+   {
+      if(!(g_state.block_trading && g_state.motivo_bloqueio == "total")) { g_state.block_trading = true; g_state.motivo_bloqueio = "total"; LogCSV("M8", "drawdown_total", "bloqueado", 0, equity_fechado, "equity_fechado <= pico x (1 - DD)"); SaveState(); }
+      return;
+   }
+   if(g_state.equity_inicio_dia > 0.0 && equity_flut <= g_state.equity_inicio_dia * (1.0 - InpMaxDailyDD / 100.0))
+   {
+      if(!g_state.block_trading) { g_state.block_trading = true; g_state.motivo_bloqueio = "diario"; LogCSV("M8", "perda_diaria", "bloqueado", 0, equity_flut, "equity_flut <= inicio_dia x (1 - DD)"); SaveState(); }
+   }
+}
+
+//==================================================================
+// MODULO 0: ORQUESTRADOR
+//==================================================================
+bool ResolveAsset(const string sym)
+{
+   if(sym == "XAUUSD" || sym == "XAUUSD.h") { g_asset_base = "XAUUSD"; g_atr_mult_sl = 1.5; g_rr = 2.0; return true; }
+   if(sym == "US30" || sym == "US30.h") { g_asset_base = "US30"; g_atr_mult_sl = 1.5; g_rr = 1.5; return true; }
+   if(sym == "US100" || sym == "US100.h") { g_asset_base = "US100"; g_atr_mult_sl = 1.5; g_rr = 2.0; return true; }
+   return false;
+}
+
+void LogTimezone()
+{
+   datetime srv = TimeCurrent(); datetime gmt = TimeGMT(); double off_h = (double)(srv - gmt) / 3600.0;
+   LogCSV("M0", "fuso_servidor offset_h=" + DoubleToString(off_h, 2), "info", 0, 0, "servidor=" + TimeToString(srv, TIME_DATE | TIME_MINUTES) + " gmt=" + TimeToString(gmt, TIME_DATE | TIME_MINUTES) + " local=" + TimeToString(TimeLocal(), TIME_DATE | TIME_MINUTES));
+}
+
+bool ValidateSymbolAndAccount(string &msg)
+{
+   if(AccountInfoString(ACCOUNT_CURRENCY) != "USD") { msg = "Conta nao USD"; return false; }
+   if(!ResolveAsset(_Symbol)) { msg = "Simbolo fora da lista"; return false; }
+   string profit_ccy = SymbolInfoString(_Symbol, SYMBOL_CURRENCY_PROFIT);
+   if(profit_ccy != "USD") { msg = "Moeda lucro nao USD"; return false; }
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS); double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tv <= 0.0 || ts <= 0.0) { msg = "Tick value/size invalido"; return false; }
+   g_tick_value_loss = tv; g_tick_size = ts; return true;
+}
+
+//------------------------------------------------------------------
+// MODULO 1: CONTEXTO (H4)
+//------------------------------------------------------------------
+ENUM_TREND CheckContext()
+{
+   if(g_h_ema_h4 == INVALID_HANDLE || g_h_atr_h4 == INVALID_HANDLE) return TREND_RANGE;
+   MqlRates rates_h4[]; if(CopyRates(_Symbol, PERIOD_H4, 0, 2, rates_h4) < 2) return TREND_RANGE;
+   double close_h4 = rates_h4[1].close;
+   double ema_h4[]; if(CopyBuffer(g_h_ema_h4, 0, 0, 2, ema_h4) < 2) return TREND_RANGE;
+   double atr_h4[]; if(CopyBuffer(g_h_atr_h4, 0, 0, 2, atr_h4) < 2) return TREND_RANGE;
+   double banda = 0.1 * atr_h4[1];
+   if(close_h4 > ema_h4[1] + banda) return TREND_UP;
+   else if(close_h4 < ema_h4[1] - banda) return TREND_DOWN;
+   return TREND_RANGE;
+}
+
+//------------------------------------------------------------------
+// MODULO 2: PRICE ACTION (M15)
+// r4.3a: descartado = formato de pin bar valido cortado SO pelo filtro
+// de corpo. Preenche has_shadow sempre que isso ocorrer, mesmo com
+// engulfing valido no mesmo candle. Nao registra nada aqui.
+//------------------------------------------------------------------
+void InitAnalysis(AnalysisResult &r, const ENUM_TREND t)
+{
+   r.trend = t; r.signal = SIGNAL_NONE; r.sl_estrutural = 0.0; r.distancia_sl = 0.0; r.atr_m15 = 0.0; r.preco_entrada = 0.0;
+   r.has_shadow = false; r.sh_tipo = 0; r.sh_entry = 0.0; r.sh_sl = 0.0; r.sh_atr = 0.0;
+}
+
+AnalysisResult CheckPriceAction(ENUM_TREND trend)
+{
+   AnalysisResult res; InitAnalysis(res, trend);
+   if(g_h_atr_m15 == INVALID_HANDLE) return res;
+
+   MqlRates rates[]; if(CopyRates(_Symbol, PERIOD_M15, 0, 3, rates) < 3) return res;
+   MqlRates candle_sinal = rates[1]; MqlRates candle_anterior = rates[2];
+
+   double atr_m15[]; if(CopyBuffer(g_h_atr_m15, 0, 0, 2, atr_m15) < 2) return res;
+   res.atr_m15 = atr_m15[1];
+
+   double corpo = MathAbs(candle_sinal.close - candle_sinal.open);
+   double tamanho_total = candle_sinal.high - candle_sinal.low;
+   double sombra_inferior = MathMin(candle_sinal.open, candle_sinal.close) - candle_sinal.low;
+   double sombra_superior = candle_sinal.high - MathMax(candle_sinal.open, candle_sinal.close);
+
+   bool body_up = (candle_sinal.close > candle_sinal.open);
+   bool body_dn = (candle_sinal.close < candle_sinal.open);
+
+   bool is_pin_buy_shape  = (corpo < 0.3 * tamanho_total) && (sombra_inferior >= 2 * corpo);
+   bool is_pin_sell_shape = (corpo < 0.3 * tamanho_total) && (sombra_superior >= 2 * corpo);
+
+   bool pin_bar_buy  = is_pin_buy_shape  && (!InpPinBodyDirFilter || body_up);
+   bool pin_bar_sell = is_pin_sell_shape && (!InpPinBodyDirFilter || body_dn);
+
+   bool eng_buy = (candle_anterior.close < candle_anterior.open) && (candle_sinal.close > candle_sinal.open) && (candle_sinal.close > candle_anterior.open) && (candle_sinal.open < candle_anterior.close);
+   bool eng_sell = (candle_anterior.close > candle_anterior.open) && (candle_sinal.close < candle_sinal.open) && (candle_sinal.close < candle_anterior.open) && (candle_sinal.open > candle_anterior.close);
+
+   // Definicao unica de descartado (r4.3a): formato valido, cortado so pelo filtro de corpo
+   if(InpPinBodyDirFilter)
+   {
+      if(trend == TREND_UP && is_pin_buy_shape && !body_up)
+      {
+         res.has_shadow = true; res.sh_tipo = 1; res.sh_entry = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         res.sh_sl = candle_sinal.low; res.sh_atr = res.atr_m15;
+      }
+      if(trend == TREND_DOWN && is_pin_sell_shape && !body_dn)
+      {
+         res.has_shadow = true; res.sh_tipo = -1; res.sh_entry = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         res.sh_sl = candle_sinal.high; res.sh_atr = res.atr_m15;
+      }
+   }
+
+   if(trend == TREND_UP && (pin_bar_buy || eng_buy))
+   {
+      res.signal = SIGNAL_BUY; res.sl_estrutural = pin_bar_buy ? candle_sinal.low : candle_anterior.low; res.preco_entrada = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   }
+   else if(trend == TREND_DOWN && (pin_bar_sell || eng_sell))
+   {
+      res.signal = SIGNAL_SELL; res.sl_estrutural = pin_bar_sell ? candle_sinal.high : candle_anterior.high; res.preco_entrada = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   }
+
+   if(res.signal == SIGNAL_NONE) return res;
+
+   double dist_estrutural = (res.signal == SIGNAL_BUY) ? (res.preco_entrada - res.sl_estrutural) : (res.sl_estrutural - res.preco_entrada);
+   double piso_atr = res.atr_m15 * g_atr_mult_sl;
+   res.distancia_sl = MathMax(dist_estrutural, piso_atr);
+
+   double pt = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double piso_spread = MathMax(2.0 * pt, SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * pt);
+   double spread_atual = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * pt;
+   double limite_spread = MathMax(piso_spread, InpSpreadAtrMultiplier * res.atr_m15);
+
+   if(spread_atual > limite_spread)
+   {
+      LogCSV("M2", "filtro_spread", "abortado", 0, spread_atual, "Spread alto: " + DoubleToString(spread_atual, 3) + " limite=" + DoubleToString(limite_spread, 3));
+      res.signal = SIGNAL_NONE;
+   }
+   return res;
+}
+
+//------------------------------------------------------------------
+// MODULO 6: LOTE
+//------------------------------------------------------------------
+double CalculateLotSize(double distancia_sl, ENUM_SIGNAL signal)
+{
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS); double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_value <= 0 || tick_size <= 0) return 0;
+   double valor_por_ponto = tick_value / tick_size;
+   double saldo = g_state.modo_dryrun ? g_state.sim_balance : AccountInfoDouble(ACCOUNT_BALANCE);
+   if(saldo <= 0) saldo = AccountInfoDouble(ACCOUNT_BALANCE);
+   double risco_financeiro = saldo * (InpRiskPercent / 100.0) * ConsistencyFactor();
+   double lote_bruto = risco_financeiro / (distancia_sl * valor_por_ponto);
+   double volume_step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP); double volume_min = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double lote_final = MathFloor(lote_bruto / volume_step) * volume_step;
+   if(lote_final < volume_min) { LogCSV("M6", "lote", "abortado", lote_final, 0, "Lote abaixo do minimo"); return 0; }
+   double margem_livre = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   if(margem_livre * 0.30 < (lote_final * distancia_sl * valor_por_ponto)) { LogCSV("M6", "lote", "abortado", lote_final, 0, "Margem insuficiente"); return 0; }
+   return lote_final;
+}
+
+//------------------------------------------------------------------
+// MODULO 10: CHECAGEM DE SWAP NA ENTRADA
+//------------------------------------------------------------------
+bool CheckSwap(ENUM_SIGNAL signal, double lote, double distancia)
+{
+   if(signal == SIGNAL_NONE) return false;
+   if(!SwapModeSupported()) { LogCSV("M10", "swap", "abortado", lote, 0, "modo nao suportado"); return false; }
+   double swap_value = (signal == SIGNAL_BUY) ? SymbolInfoDouble(_Symbol, SYMBOL_SWAP_LONG) : SymbolInfoDouble(_Symbol, SYMBOL_SWAP_SHORT);
+   if(swap_value >= 0.0) return true;
+   datetime roll = NextRolloverAfter(TimeCurrent()); double coef = IsTripleRollover(roll) ? 3.0 : 1.0;
+   double custo_usd = MathAbs(SwapUsdPerLot(swap_value)) * lote * coef;
+   double vpp = 0.0; double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE); if(ts > 0.0) vpp = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS) / ts;
+   double lucro_tp = lote * distancia * g_rr * vpp;
+   g_sw_avaliadas++; g_sw_custo_sum += custo_usd;
+   if(!InpSwapFilter) { LogCSV("M10", "swap", "nao_bloqueado", lote, 0, "custo=" + DoubleToString(custo_usd, 2) + " filtro=off"); return true; }
+   if(custo_usd > 0.20 * lucro_tp) { g_sw_bloqueadas++; LogCSV("M10", "swap", "abortado", lote, 0, "Swap abusivo: " + DoubleToString(custo_usd, 2)); return false; }
+   return true;
+}
+
+//------------------------------------------------------------------
+// MODULO 1/7: SOMBRA (r4.3a)
+// Registra um pin bar descartado pelo filtro de corpo. Nao altera
+// balance, trades_hoje, JSON, desenho ou bloqueio.
+// Populacao A = registrada sem bloqueio e sem limite diario atingido.
+//------------------------------------------------------------------
+void RegisterShadow(const int tipo, const double entry, const double sl_est, const double atr)
+{
+   if(tipo == 1) g_disc_buy++; else g_disc_sell++;
+   LogCSV("M2", "pin_body_dir_descartado", "filtro=on", 0, entry,
+          "tipo=" + (tipo == 1 ? "COMPRA" : "VENDA") + " total_compra=" + IntegerToString(g_disc_buy) + " total_venda=" + IntegerToString(g_disc_sell));
+
+   if(ArraySize(g_sh) >= MAX_SHADOWS) { g_sh_cheia++; return; }
+
+   double dist_old = (tipo == 1) ? (entry - sl_est) : (sl_est - entry);
+   double piso = atr * g_atr_mult_sl;
+   double dist_new = MathMax(dist_old, piso);
+   if(dist_new <= 0.0) return;
+
+   double spread_ab = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+
+   ShadowTrade sh;
+   sh.id = g_sh_next_id++;
+   sh.tipo = tipo;
+   sh.t_open = iTime(_Symbol, PERIOD_M15, 0);
+   sh.t_close = 0;
+   sh.entry = entry;
+   sh.spread_open = spread_ab;
+   sh.next_roll = NextRolloverAfter(sh.t_open);
+   sh.swap_usd = 0.0; sh.noites = 0; sh.triplo = 0;
+
+   sh.dist_new = dist_new;
+   sh.sl_new = entry - tipo * dist_new;
+   sh.tp_new = entry + tipo * dist_new * g_rr;
+   sh.st_new = 0; sh.r_new = 0.0;
+   sh.atr_floor = (dist_new > dist_old);
+
+   sh.dist_old = dist_old;
+   sh.sl_old = entry - tipo * dist_old;
+   sh.tp_old = entry + tipo * dist_old * g_rr;
+   sh.st_old = (dist_old > 0.0) ? 0 : 3; sh.r_old = 0.0;
+
+   bool eleg = (!g_state.block_trading && g_state.trades_hoje < InpMaxTradesPerDay);
+   sh.pop_a = eleg;
+
+   int idx = ArraySize(g_sh); ArrayResize(g_sh, idx + 1); g_sh[idx] = sh;
+
+   LogCSV("M2", "pin_body_dir_sombra", "aberta", 0, entry,
+          "ID=" + IntegerToString(sh.id) + " entry=" + DoubleToString(sh.entry, _Digits) +
+          " SL=" + DoubleToString(sh.sl_new, _Digits) + " TP=" + DoubleToString(sh.tp_new, _Digits) +
+          " dist_new=" + DoubleToString(sh.dist_new, _Digits) + " dist_old=" + DoubleToString(sh.dist_old, _Digits) +
+          " spread=" + DoubleToString(sh.spread_open, _Digits) +
+          " atr_floor=" + (sh.atr_floor ? "on" : "off") + " pop_a=" + (sh.pop_a ? "sim" : "nao") +
+          " convencao_spread=" + CONVENCAO_SPREAD);
+}
+
+// Decide se um nivel (SL ou TP) foi atingido nesta chamada. status: 0 nada, 1 SL, 2 TP.
+void ShadowHit(const int tipo, const double sl, const double tp, const double bid, const double ask,
+               const bool use_bar, const double hi, const double lo, int &status, double &px)
+{
+   status = 0; px = 0.0;
+   if(tipo == 1)
+   {
+      if(bid <= sl || (use_bar && lo <= sl)) { status = 1; px = sl; }
+      else if(bid >= tp || (use_bar && hi >= tp)) { status = 2; px = tp; }
+   }
+   else
+   {
+      if(ask >= sl || (use_bar && hi >= sl)) { status = 1; px = sl; }
+      else if(ask <= tp || (use_bar && lo <= tp)) { status = 2; px = tp; }
+   }
+}
+
+// Acompanha sombras abertas. Sem timeout: fecha so em SL ou TP.
+void CheckShadows()
+{
+   int n = ArraySize(g_sh); if(n == 0) return;
+   MqlRates rates[]; bool candle_ok = (CopyRates(_Symbol, PERIOD_M15, 0, 2, rates) >= 2);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID); double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   double tick_size  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double vpp = (tick_size > 0.0) ? tick_value / tick_size : 0.0;
+   datetime now = TimeCurrent();
+
+   for(int i = 0; i < n; i++)
+   {
+      bool new_open = (g_sh[i].st_new == 0);
+      bool old_open = (g_sh[i].st_old == 0);
+      if(!new_open && !old_open) continue;
+
+      // r4.3c: swap por virada, somente enquanto a definicao nova estiver aberta (1 lote de referencia)
+      if(new_open && vpp > 0.0)
+      {
+         while(now >= g_sh[i].next_roll)
+         {
+            datetime roll = g_sh[i].next_roll;
+            if(!IsWeekendRollover(roll))
+            {
+               double sw = (g_sh[i].tipo == 1) ? SymbolInfoDouble(_Symbol, SYMBOL_SWAP_LONG) : SymbolInfoDouble(_Symbol, SYMBOL_SWAP_SHORT);
+               double coef = IsTripleRollover(roll) ? 3.0 : 1.0;
+               g_sh[i].swap_usd += SwapUsdPerLot(sw) * coef;
+               if(coef > 1.0) g_sh[i].triplo = 1;
+               g_sh[i].noites++;
+            }
+            g_sh[i].next_roll = roll + 86400;
+         }
+      }
+
+      bool use_bar = candle_ok && (rates[1].time >= g_sh[i].t_open);
+      double hi = use_bar ? rates[1].high : 0.0; double lo = use_bar ? rates[1].low : 0.0;
+
+      if(new_open)
+      {
+         int s = 0; double px = 0.0;
+         ShadowHit(g_sh[i].tipo, g_sh[i].sl_new, g_sh[i].tp_new, bid, ask, use_bar, hi, lo, s, px);
+         if(s != 0)
+         {
+            g_sh[i].st_new = s;
+            double dn = g_sh[i].dist_new;
+            g_sh[i].r_new = (dn > 0.0) ? (px - g_sh[i].entry) * g_sh[i].tipo / dn : 0.0;
+            double sp = g_sh[i].spread_open;
+            double r_stress = (dn > 0.0) ? g_sh[i].r_new - sp / dn : g_sh[i].r_new;
+            double r_swap = (dn > 0.0 && vpp > 0.0) ? g_sh[i].swap_usd / (dn * vpp) : 0.0;
+            double r_com  = (dn > 0.0 && vpp > 0.0) ? -g_comissao_usd_lote / (dn * vpp) : 0.0;
+            LogCSV("M2", "pin_body_dir_sombra", (s == 1) ? "fechada_SL" : "fechada_TP", 0, px,
+                   "ID=" + IntegerToString(g_sh[i].id) +
+                   " R_bruto=" + DoubleToString(g_sh[i].r_new, 3) +
+                   " R_stress=" + DoubleToString(r_stress, 3) +
+                   " R_swap=" + DoubleToString(r_swap, 3) +
+                   " R_comissao=" + DoubleToString(r_com, 3) +
+                   " spread_abertura=" + DoubleToString(sp, _Digits) +
+                   " dist_new=" + DoubleToString(dn, _Digits) +
+                   " noites=" + IntegerToString(g_sh[i].noites) +
+                   " atr_floor=" + (g_sh[i].atr_floor ? "on" : "off") +
+                   " pop_a=" + (g_sh[i].pop_a ? "sim" : "nao") +
+                   " convencao_spread=" + CONVENCAO_SPREAD + " def=nova");
+         }
+      }
+      if(old_open)
+      {
+         int s = 0; double px = 0.0;
+         ShadowHit(g_sh[i].tipo, g_sh[i].sl_old, g_sh[i].tp_old, bid, ask, use_bar, hi, lo, s, px);
+         if(s != 0)
+         {
+            g_sh[i].st_old = s;
+            g_sh[i].r_old = (g_sh[i].dist_old > 0.0) ? (px - g_sh[i].entry) * g_sh[i].tipo / g_sh[i].dist_old : 0.0;
+         }
+      }
+      if(g_sh[i].st_new != 0 && g_sh[i].st_old != 0 && g_sh[i].t_close == 0) g_sh[i].t_close = now;
+   }
+}
+
+// Resumo das sombras, chamado no OnDeinit. Tres numeros de R_medio:
+//   R_medio_antigo     = definicao antiga, populacao A
+//   R_medio_mesma_pop  = definicao nova,   populacao A
+//   R_medio_novo       = definicao nova,   populacao total
+// ---- utilitarios de estatistica (r4.3c, somente log)
+void PushD(double &a[], int &cnt, const double v)
+{
+   ArrayResize(a, cnt + 1);
+   a[cnt] = v;
+   cnt++;
+}
+
+double Pctl(double &a[], const double p)
+{
+   int c = ArraySize(a);
+   if(c == 0) return 0.0;
+   ArraySort(a);
+   int k = (int)MathFloor(p * (c - 1));
+   if(k < 0) k = 0;
+   if(k > c - 1) k = c - 1;
+   return a[k];
+}
+
+double AvgD(const double sum, const long cnt)
+{
+   return (cnt > 0) ? sum / (double)cnt : 0.0;
+}
+
+void SombraResumo()
+{
+   int n = ArraySize(g_sh);
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   double tick_size  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double vpp = (tick_size > 0.0) ? tick_value / tick_size : 0.0;
+   datetime now = TimeCurrent();
+
+   long fech_new = 0, v_new = 0, d_new = 0, ab_new = 0, ab_old = 0, floor_n = 0, invalidas = 0;
+
+   double a_dr[]; int n_dr = 0; double sum_ratio = 0.0;   // dist_new / dist_old (dist_old > 0)
+   double a_do[]; int n_do = 0;                            // dist_old (dist_old > 0)
+   double a_sp[]; int n_sp = 0; double sum_sp = 0.0;       // spread na abertura (todas)
+   double hsum[24]; long hcnt[24];
+   ArrayInitialize(hsum, 0.0); ArrayInitialize(hcnt, 0);
+
+   // Populacao total, definicao nova
+   long nNT = 0; double nB = 0.0, nS = 0.0, nC = 0.0, nF = 0.0;
+   // Populacao A, definicao nova
+   long nPA = 0; double pB = 0.0, pS = 0.0, pC = 0.0, pF = 0.0;
+   // Populacao A, definicao antiga (sem swap: swap nao e acumulado na definicao antiga)
+   long nOA = 0; double oB = 0.0, oS = 0.0, oC = 0.0;
+
+   for(int i = 0; i < n; i++)
+   {
+      double sp = g_sh[i].spread_open;
+      PushD(a_sp, n_sp, sp); sum_sp += sp;
+      MqlDateTime dt; TimeToStruct(g_sh[i].t_open, dt);
+      hsum[dt.hour] += sp; hcnt[dt.hour]++;
+
+      if(g_sh[i].atr_floor) floor_n++;
+      if(g_sh[i].dist_old > 0.0)
+      {
+         double ratio = g_sh[i].dist_new / g_sh[i].dist_old;
+         PushD(a_dr, n_dr, ratio); sum_ratio += ratio;
+         PushD(a_do, n_do, g_sh[i].dist_old);
+      }
+      else invalidas++;
+
+      if(g_sh[i].st_new == 0) ab_new++;
+      if(g_sh[i].st_new == 1 || g_sh[i].st_new == 2)
+      {
+         fech_new++;
+         if(g_sh[i].r_new > 0.0) v_new++; else d_new++;
+         double dn = g_sh[i].dist_new;
+         double rb = g_sh[i].r_new;
+         double rs = (dn > 0.0) ? rb - sp / dn : rb;
+         double rc = rb, rf = rb;
+         if(dn > 0.0 && vpp > 0.0)
+         {
+            rc = rb - g_comissao_usd_lote / (dn * vpp);
+            rf = rc + g_sh[i].swap_usd / (dn * vpp);
+         }
+         nNT++; nB += rb; nS += rs; nC += rc; nF += rf;
+         if(g_sh[i].pop_a) { nPA++; pB += rb; pS += rs; pC += rc; pF += rf; }
+      }
+
+      if(g_sh[i].st_old == 0) ab_old++;
+      // st_old 1 ou 2 so existe com distancia antiga valida (st_old = 3 para invalida)
+      if((g_sh[i].st_old == 1 || g_sh[i].st_old == 2) && g_sh[i].pop_a)
+      {
+         double dob = g_sh[i].dist_old;
+         double ro = g_sh[i].r_old;
+         nOA++; oB += ro; oS += ro - sp / dob;
+         oC += (vpp > 0.0) ? ro - g_comissao_usd_lote / (dob * vpp) : ro;
+      }
+   }
+
+   // Clusters de sombras sobrepostas (intervalo [t_open, t_close]; abertas usam o instante atual)
+   long n_cl = 0, cl_sum = 0, cl_max = 0, cur = 0;
+   datetime cl_end = 0;
+   for(int i = 0; i < n; i++)
+   {
+      datetime o = g_sh[i].t_open;
+      datetime c = (g_sh[i].t_close > 0) ? g_sh[i].t_close : now;
+      if(cur == 0 || o > cl_end)
+      {
+         if(cur > 0) { n_cl++; cl_sum += cur; if(cur > cl_max) cl_max = cur; }
+         cur = 1; cl_end = c;
+      }
+      else { cur++; if(c > cl_end) cl_end = c; }
+   }
+   if(cur > 0) { n_cl++; cl_sum += cur; if(cur > cl_max) cl_max = cur; }
+
+   string hs = "";
+   for(int h = 0; h < 24; h++)
+      if(hcnt[h] > 0) hs += " h" + IntegerToString(h) + "=" + DoubleToString(hsum[h] / (double)hcnt[h], _Digits);
+
+   double win       = (fech_new > 0) ? 100.0 * (double)v_new / (double)fech_new : 0.0;
+   double pct_floor = (n > 0) ? 100.0 * (double)floor_n / (double)n : 0.0;
+   double ratio_mean = AvgD(sum_ratio, n_dr);
+   double sp_mean    = AvgD(sum_sp, n_sp);
+   double ratio_med  = Pctl(a_dr, 0.5);  double ratio_p95 = Pctl(a_dr, 0.95);
+   double dold_med   = Pctl(a_do, 0.5);  double dold_p95  = Pctl(a_do, 0.95);
+   double sp_med     = Pctl(a_sp, 0.5);  double sp_p95    = Pctl(a_sp, 0.95);
+
+   LogCSV("M2", "sombra_resumo", "info", 0, 0,
+          "descartados_compra=" + IntegerToString(g_disc_buy) +
+          " descartados_venda=" + IntegerToString(g_disc_sell) +
+          " sombras=" + IntegerToString(n) +
+          " nao_guardadas=" + IntegerToString(g_sh_cheia) +
+          " fechadas_nova=" + IntegerToString(fech_new) +
+          " abertas_fim_nova=" + IntegerToString(ab_new) +
+          " abertas_fim_antiga=" + IntegerToString(ab_old) +
+          " V=" + IntegerToString(v_new) + " D=" + IntegerToString(d_new) +
+          " win%=" + DoubleToString(win, 1) +
+          " atr_floor_pct=" + DoubleToString(pct_floor, 1) +
+          " dist_ratio_medio=" + DoubleToString(ratio_mean, 3) +
+          " dist_ratio_mediana=" + DoubleToString(ratio_med, 3) +
+          " dist_ratio_p95=" + DoubleToString(ratio_p95, 3) +
+          " dist_old_mediana=" + DoubleToString(dold_med, _Digits) +
+          " dist_old_p95=" + DoubleToString(dold_p95, _Digits) +
+          " n_invalidas=" + IntegerToString(invalidas) +
+          " tratamento_invalidas=nova_inclui_antiga_exclui" +
+          " spread_medio=" + DoubleToString(sp_mean, _Digits) +
+          " spread_mediana=" + DoubleToString(sp_med, _Digits) +
+          " spread_p95=" + DoubleToString(sp_p95, _Digits) +
+          " spread_hora_medio=" + hs +
+          " n_clusters=" + IntegerToString(n_cl) +
+          " tamanho_medio_cluster=" + DoubleToString(AvgD((double)cl_sum, n_cl), 2) +
+          " tamanho_max_cluster=" + IntegerToString(cl_max) +
+          " convencao_spread=" + CONVENCAO_SPREAD +
+          " comissao_usd_lote=" + DoubleToString(g_comissao_usd_lote, 2) +
+          " vpp=" + DoubleToString(vpp, 2) +
+          " log_perdido=" + IntegerToString(g_log_perdido));
+
+   LogCSV("M2", "sombra_resumo_R", "info", 0, 0,
+          "R_antigo_n=" + IntegerToString(nOA) +
+          " R_antigo_bruto=" + DoubleToString(AvgD(oB, nOA), 3) +
+          " R_antigo_stress=" + DoubleToString(AvgD(oS, nOA), 3) +
+          " R_antigo_com_comissao=" + DoubleToString(AvgD(oC, nOA), 3) +
+          " R_antigo_full=n_a" +
+          " | R_mesma_pop_n=" + IntegerToString(nPA) +
+          " R_mesma_pop_bruto=" + DoubleToString(AvgD(pB, nPA), 3) +
+          " R_mesma_pop_stress=" + DoubleToString(AvgD(pS, nPA), 3) +
+          " R_mesma_pop_com_comissao=" + DoubleToString(AvgD(pC, nPA), 3) +
+          " R_mesma_pop_full=" + DoubleToString(AvgD(pF, nPA), 3) +
+          " | R_novo_n=" + IntegerToString(nNT) +
+          " R_novo_bruto=" + DoubleToString(AvgD(nB, nNT), 3) +
+          " R_novo_stress=" + DoubleToString(AvgD(nS, nNT), 3) +
+          " R_novo_com_comissao=" + DoubleToString(AvgD(nC, nNT), 3) +
+          " R_novo_full=" + DoubleToString(AvgD(nF, nNT), 3));
+}
+
+//------------------------------------------------------------------
+// BLOCO DE SEGURANCA v1.2 (D14): limite de posicoes e risco agregado
+// Sem alterar sinal, SL, TP ou lote. Apenas bloqueia a entrada.
+//------------------------------------------------------------------
+double ValorPorPonto()
+{
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tv <= 0.0 || ts <= 0.0) return 0.0;
+   return tv / ts;
+}
+
+double SaldoParaRisco()
+{
+   double saldo = g_state.modo_dryrun ? g_state.sim_balance : AccountInfoDouble(ACCOUNT_BALANCE);
+   if(saldo <= 0.0) saldo = AccountInfoDouble(ACCOUNT_BALANCE);
+   return saldo;
+}
+
+// Risco em dinheiro das posicoes reais abertas com o magic. Conta n posicoes.
+// Posicao sem SL: assume risco = InpRiskPercent do saldo (conservador).
+double RiskOpenReal(int &n)
+{
+   double total = 0.0; n = 0;
+   double vpp = ValorPorPonto(); double saldo = SaldoParaRisco();
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong tk = PositionGetTicket(i); if(tk == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      n++;
+      double op  = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl  = PositionGetDouble(POSITION_SL);
+      double vol = PositionGetDouble(POSITION_VOLUME);
+      if(sl <= 0.0) total += saldo * InpRiskPercent / 100.0;
+      else total += MathAbs(op - sl) * vol * vpp;
+   }
+   return total;
+}
+
+// Risco em dinheiro das posicoes simuladas abertas.
+double RiskOpenSim()
+{
+   double total = 0.0; double vpp = ValorPorPonto();
+   for(int i = 0; i < g_state.n_tickets_simulados; i++)
+      total += MathAbs(g_state.sim_ticket_preco_entrada[i] - g_state.sim_ticket_sl[i]) * g_state.sim_ticket_lote[i] * vpp;
+   return total;
+}
+
+// true = entrada pode seguir. false = bloqueada, motivo preenchido.
+// Em DryRun conta posicoes simuladas; em envio real conta posicoes reais do magic.
+bool GuardPosicoes(const double lote, const double distancia_sl, string &motivo)
+{
+   int n = 0; double risco_aberto = 0.0;
+   if(g_state.modo_dryrun) { n = g_state.n_tickets_simulados; risco_aberto = RiskOpenSim(); }
+   else                    { risco_aberto = RiskOpenReal(n); }
+
+   if(n >= InpMaxOpenPositions)
+   {
+      motivo = "MOTIVO: Limite de posicoes abertas atingido abertas=" + IntegerToString(n) +
+               " limite=" + IntegerToString(InpMaxOpenPositions);
+      return false;
+   }
+
+   double vpp = ValorPorPonto(); double saldo = SaldoParaRisco();
+   double risco_novo = distancia_sl * lote * vpp;
+   double pct = (saldo > 0.0) ? 100.0 * (risco_aberto + risco_novo) / saldo : 100.0;
+   if(pct > InpMaxAggregateRiskPercent)
+   {
+      motivo = "MOTIVO: Risco agregado acima do limite total_pct=" + DoubleToString(pct, 2) +
+               " limite_pct=" + DoubleToString(InpMaxAggregateRiskPercent, 2);
+      return false;
+   }
+   return true;
+}
+
+//------------------------------------------------------------------
+// MODULO 7: EXECUCAO DE OPERACOES SIMULADAS
+//------------------------------------------------------------------
+// r4.3d (7.1): envio real a mercado com SL e TP. Chamado so com InpDryRun=false e InpEnableRealTrading=true.
+// Pre-checks: lock (9.4), releitura do JSON em disco (BLOCK_TRADING, trades_hoje).
+// Reconciliacao (9.9) NAO implementada nesta rodada: nao ha verificacao de posicoes divergentes.
+// Retcode INVALID_STOPS: aborta sem ajustar SL. Qualquer outro retcode: aborta sem incrementar trades_hoje.
+void SendRealOrder(AnalysisResult &res, const double lote, const double sl_preco, const double tp_preco)
+{
+   if(!LockAcquire())
+   {
+      LogCSV("M7", "ordem", "bloqueada", lote, res.preco_entrada, "lock_indisponivel");
+      return;
+   }
+
+   RoboState disk;
+   if(!LoadStateFromDisk(disk))
+   {
+      LogCSV("M7", "ordem", "bloqueada", lote, res.preco_entrada, "json_ilegivel_em_disco");
+      LockRelease();
+      return;
+   }
+   if(disk.block_trading)
+   {
+      LogCSV("M7", "ordem", "bloqueada", lote, res.preco_entrada, "BLOCK_TRADING_disco motivo=" + disk.motivo_bloqueio);
+      LockRelease();
+      return;
+   }
+   if(disk.trades_hoje >= InpMaxTradesPerDay)
+   {
+      LogCSV("M7", "ordem", "bloqueada", lote, res.preco_entrada, "limite_diario trades_hoje=" + IntegerToString(disk.trades_hoje));
+      LockRelease();
+      return;
+   }
+
+   // v1.2 (D14): nova checagem sob lock, contra corrida entre instancias
+   string motivo_seg_real = "";
+   if(!GuardPosicoes(lote, res.distancia_sl, motivo_seg_real))
+   {
+      LogCSV("SEG", "ordem", "bloqueada", lote, res.preco_entrada, motivo_seg_real);
+      LockRelease();
+      return;
+   }
+
+   MqlTradeRequest req;
+   MqlTradeResult  res_out;
+   ZeroMemory(req);
+   ZeroMemory(res_out);
+   bool is_buy = (res.signal == SIGNAL_BUY);
+   req.action    = TRADE_ACTION_DEAL;
+   req.symbol    = _Symbol;
+   req.volume    = lote;
+   req.magic     = InpMagicNumber;
+   req.type      = is_buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   req.price     = is_buy ? SymbolInfoDouble(_Symbol, SYMBOL_ASK) : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   req.sl        = NormalizeDouble(sl_preco, _Digits);
+   req.tp        = NormalizeDouble(tp_preco, _Digits);
+   req.deviation = 20;
+   req.type_filling = ORDER_FILLING_IOC;
+   req.comment   = "RoboTrader Salomao v1.2";
+
+   LogCSV("M7", "ordem", "enviando", lote, req.price,
+          "tipo=" + (is_buy ? "COMPRA" : "VENDA") + " SL=" + DoubleToString(req.sl, _Digits) + " TP=" + DoubleToString(req.tp, _Digits));
+
+   bool sent = OrderSend(req, res_out);
+   if(!sent || res_out.retcode != TRADE_RETCODE_DONE)
+   {
+      string motivo = (res_out.retcode == TRADE_RETCODE_INVALID_STOPS)
+                    ? "retcode=INVALID_STOPS sem_ajuste_de_SL"
+                    : "retcode=" + IntegerToString((int)res_out.retcode);
+      LogCSV("M7", "ordem", "bloqueada", lote, req.price, motivo);
+      LockRelease();
+      return;
+   }
+
+   if(g_state.n_tickets_reais < MAX_TICKETS)
+   {
+      g_state.tickets_reais[g_state.n_tickets_reais] = (long)res_out.order;
+      g_state.n_tickets_reais++;
+   }
+   g_state.trades_hoje++;
+   LogCSV("M7", "ordem", "enviada", lote, res_out.price,
+          "ticket=" + IntegerToString((long)res_out.order) + " retcode=" + IntegerToString((int)res_out.retcode));
+   SaveState();
+   LockRelease();
+}
+
+void ExecuteTrade(AnalysisResult &res)
+{
+   if(res.signal == SIGNAL_NONE) return;
+   double lote = CalculateLotSize(res.distancia_sl, res.signal); if(lote == 0) return;
+   if(!CheckSwap(res.signal, lote, res.distancia_sl)) return;
+
+   // v1.2 (D14): trava de posicoes e risco agregado
+   string motivo_seg = "";
+   if(!GuardPosicoes(lote, res.distancia_sl, motivo_seg))
+   {
+      LogCSV("SEG", "entrada", "bloqueada", lote, res.preco_entrada, motivo_seg);
+      return;
+   }
+   // v1.2 (D14): re-checagem de drawdown no instante do envio
+   Module8Evaluate(EquityFloatingForRisk(), EquityClosedForRisk());
+   if(g_state.block_trading)
+   {
+      LogCSV("SEG", "entrada", "bloqueada", lote, res.preco_entrada,
+             "MOTIVO: Drawdown estourado na re-checagem pre-envio motivo=" + g_state.motivo_bloqueio);
+      return;
+   }
+   double tp_dist = res.distancia_sl * g_rr;
+   double sl_preco = (res.signal == SIGNAL_BUY) ? res.preco_entrada - res.distancia_sl : res.preco_entrada + res.distancia_sl;
+   double tp_preco = (res.signal == SIGNAL_BUY) ? res.preco_entrada + tp_dist : res.preco_entrada - tp_dist;
+   // r4.3d: toggle de tres estados
+   if(!InpDryRun)
+   {
+      if(InpEnableRealTrading) SendRealOrder(res, lote, sl_preco, tp_preco);
+      else LogCSV("M7", "ordem", "real_desabilitado", lote, res.preco_entrada, "InpEnableRealTrading=false");
+      return;
+   }
+   if(g_state.modo_dryrun)
+   {
+      if(g_state.n_tickets_simulados >= MAX_TICKETS) return;
+      if(g_state.sim_balance <= 0.0) g_state.sim_balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(g_state.sim_equity <= 0.0) g_state.sim_equity = g_state.sim_balance;
+      int idx = g_state.n_tickets_simulados;
+      g_state.sim_ticket_id[idx] = g_state.sim_next_id++;
+      g_state.sim_ticket_preco_entrada[idx] = res.preco_entrada; g_state.sim_ticket_sl[idx] = sl_preco; g_state.sim_ticket_tp[idx] = tp_preco;
+      g_state.sim_ticket_lote[idx] = lote; g_state.sim_ticket_tipo[idx] = (res.signal == SIGNAL_BUY) ? 1 : -1;
+      g_state.sim_ticket_data_abertura[idx] = iTime(_Symbol, PERIOD_M15, 0);
+      g_state.sim_ticket_next_roll[idx] = (long)NextRolloverAfter(TimeCurrent());
+      g_state.sim_ticket_noites[idx] = 0; g_state.sim_ticket_triplo[idx] = 0; g_state.sim_ticket_swap_usd[idx] = 0.0;
+      g_state.n_tickets_simulados++; g_state.trades_hoje++;
+      LogCSV("M7", "simulacao", "aberta", lote, res.preco_entrada, "ID=" + IntegerToString(g_state.sim_ticket_id[idx]) + " SL=" + DoubleToString(sl_preco, _Digits) + " TP=" + DoubleToString(tp_preco, _Digits));
+      DrawOpenTrade(idx); SaveState();
+   }
+}
+
+void AccrueSwapSim(const int i)
+{
+   int tipo = g_state.sim_ticket_tipo[i];
+   double sw = (tipo == 1) ? SymbolInfoDouble(_Symbol, SYMBOL_SWAP_LONG) : SymbolInfoDouble(_Symbol, SYMBOL_SWAP_SHORT);
+   datetime roll = (datetime)g_state.sim_ticket_next_roll[i]; bool triplo = IsTripleRollover(roll); double coef = triplo ? 3.0 : 1.0;
+   double usd = SwapUsdPerLot(sw) * g_state.sim_ticket_lote[i] * coef;
+   g_state.sim_balance += usd; g_state.sim_equity = g_state.sim_balance; g_state.lucro_realizado_dia += usd; g_state.lucro_realizado_total += usd;
+   g_state.sim_ticket_swap_usd[i] += usd; g_state.sim_ticket_noites[i]++; if(triplo) g_state.sim_ticket_triplo[i] = 1;
+   g_state.sim_ticket_next_roll[i] = (long)(roll + 86400);
+   LogCSV("M7", "swap_noite", "cobrado", g_state.sim_ticket_lote[i], 0, "ID=" + IntegerToString(g_state.sim_ticket_id[i]) + " usd=" + DoubleToString(usd, 2) + " balance=" + DoubleToString(g_state.sim_balance, 2));
+}
+
+void RegisterStopTiming(const string motivo)
+{
+   MqlDateTime dt; TimeToStruct(TimeCurrent(), dt); int h = dt.hour; int faixa = 0;
+   if(h >= InpNYStartH) faixa = 2; else if(h >= InpLondonStartH) faixa = 1; else faixa = 0;
+   if(motivo == "SL") { g_sl_hora[h]++; g_sl_faixa[faixa]++; } else { g_tp_hora[h]++; g_tp_faixa[faixa]++; }
+}
+
+void CheckSimulatedTrades()
+{
+   if(g_state.sim_owner_instance_id != g_my_instance_id) return;
+   if(!g_state.modo_dryrun || g_state.n_tickets_simulados == 0) return;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID); double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   MqlRates rates[]; bool candle_ok = (CopyRates(_Symbol, PERIOD_M15, 0, 2, rates) >= 2);
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS); double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_value <= 0 || tick_size <= 0) return; double valor_por_ponto = tick_value / tick_size; bool changed = false;
+
+   for(int i = 0; i < g_state.n_tickets_simulados; i++)
+   {
+      while(TimeCurrent() >= (datetime)g_state.sim_ticket_next_roll[i])
+      {
+         datetime roll = (datetime)g_state.sim_ticket_next_roll[i];
+         if(IsWeekendRollover(roll)) { g_state.sim_ticket_next_roll[i] = (long)(roll + 86400); changed = true; continue; }
+         AccrueSwapSim(i); changed = true;
+      }
+   }
+
+   for(int i = g_state.n_tickets_simulados - 1; i >= 0; i--)
+   {
+      int tipo = g_state.sim_ticket_tipo[i]; double preco_in = g_state.sim_ticket_preco_entrada[i]; double sl = g_state.sim_ticket_sl[i]; double tp = g_state.sim_ticket_tp[i]; double lote = g_state.sim_ticket_lote[i];
+      bool use_bar = candle_ok && (rates[1].time >= g_state.sim_ticket_data_abertura[i]);
+      double hi = use_bar ? rates[1].high : 0.0; double lo = use_bar ? rates[1].low : 0.0;
+      bool fechar = false; double preco_saida = 0.0; string motivo = "";
+      if(tipo == 1) { if(bid <= sl || (use_bar && lo <= sl)) { fechar = true; preco_saida = sl; motivo = "SL"; } else if(bid >= tp || (use_bar && hi >= tp)) { fechar = true; preco_saida = tp; motivo = "TP"; } }
+      else if(tipo == -1) { if(ask >= sl || (use_bar && hi >= sl)) { fechar = true; preco_saida = sl; motivo = "SL"; } else if(ask <= tp || (use_bar && lo <= tp)) { fechar = true; preco_saida = tp; motivo = "TP"; } }
+      if(!fechar) continue;
+
+      double direcao = (tipo == 1) ? 1.0 : -1.0; double bruto = (preco_saida - preco_in) * direcao * lote * valor_por_ponto;
+      double swap_acum = g_state.sim_ticket_swap_usd[i]; int noites = g_state.sim_ticket_noites[i]; int triplo = g_state.sim_ticket_triplo[i]; long fid = g_state.sim_ticket_id[i];
+      datetime t_open_draw = g_state.sim_ticket_data_abertura[i];
+
+      for(int j = i; j < g_state.n_tickets_simulados - 1; j++)
+      {
+         g_state.sim_ticket_id[j] = g_state.sim_ticket_id[j+1]; g_state.sim_ticket_preco_entrada[j] = g_state.sim_ticket_preco_entrada[j+1]; g_state.sim_ticket_sl[j] = g_state.sim_ticket_sl[j+1];
+         g_state.sim_ticket_tp[j] = g_state.sim_ticket_tp[j+1]; g_state.sim_ticket_lote[j] = g_state.sim_ticket_lote[j+1]; g_state.sim_ticket_tipo[j] = g_state.sim_ticket_tipo[j+1];
+         g_state.sim_ticket_data_abertura[j] = g_state.sim_ticket_data_abertura[j+1]; g_state.sim_ticket_next_roll[j] = g_state.sim_ticket_next_roll[j+1];
+         g_state.sim_ticket_noites[j] = g_state.sim_ticket_noites[j+1]; g_state.sim_ticket_triplo[j] = g_state.sim_ticket_triplo[j+1]; g_state.sim_ticket_swap_usd[j] = g_state.sim_ticket_swap_usd[j+1];
+      }
+      g_state.n_tickets_simulados--;
+      g_state.sim_balance += bruto; g_state.sim_equity = g_state.sim_balance; g_state.lucro_realizado_dia += bruto; g_state.lucro_realizado_total += bruto;
+      g_res_fechados++; if(noites > 0) g_res_cruzados++; g_res_bruto += bruto; g_res_swap += swap_acum;
+      RegisterStopTiming(motivo);
+      LogCSV("M7", "simulacao", "fechada_" + motivo, lote, preco_saida, "ID=" + IntegerToString(fid) + " Entrada=" + DoubleToString(preco_in, _Digits) + " Bruto=" + DoubleToString(bruto, 2) + " Swap=" + DoubleToString(swap_acum, 2) + " Noites=" + IntegerToString(noites) + " Triplo=" + IntegerToString(triplo) + " Liquido=" + DoubleToString(bruto + swap_acum, 2) + " Balance=" + DoubleToString(g_state.sim_balance, 2));
+      DrawCloseTrade(fid, t_open_draw, tipo, preco_in, sl, tp, preco_saida, motivo, bruto + swap_acum);
+      changed = true;
+   }
+   if(changed) SaveState();
+}
+
+//==================================================================
+// EVENTOS DO EA
+//==================================================================
+// r4.3d: tabela explicita de comissao por simbolo (confirmado no extrato Hantec).
+// Simbolo fora da tabela retorna -1 e a inicializacao aborta. Sem valor default.
+double CommissionTableUSD(const string sym)
+{
+   string b = sym;
+   if(StringLen(b) > 2 && StringSubstr(b, StringLen(b) - 2) == ".h") b = StringSubstr(b, 0, StringLen(b) - 2);
+   if(b == "XAUUSD") return 5.0;
+   if(b == "US30" || b == "US100") return 0.0;
+   return -1.0;
+}
+
+int OnInit()
+{
+   g_my_instance_id = "chart_" + IntegerToString(ChartID());
+   LogCSV("M0", "init", "inicio", 0, 0, "instance=" + g_my_instance_id);
+   LogTimezone();
+   if(InpRolloverHour < 0 || InpRolloverHour > 23) { LogCSV("M0", "init", "abortado", 0, 0, "InpRolloverHour invalido"); return INIT_FAILED; }
+   if(InpLondonStartH < 0 || InpLondonStartH > 23 || InpNYStartH < 0 || InpNYStartH > 23 || InpLondonStartH >= InpNYStartH) { LogCSV("M0", "init", "abortado", 0, 0, "Horarios invalidos"); return INIT_FAILED; }
+   string msg = ""; if(!ValidateSymbolAndAccount(msg)) { LogCSV("M0", "init", "abortado", 0, 0, msg); return INIT_FAILED; }
+   g_comissao_usd_lote = CommissionTableUSD(_Symbol);
+   if(g_comissao_usd_lote < 0.0) { LogCSV("M0", "init", "abortado", 0, 0, "simbolo_fora_da_tabela_de_comissao"); return INIT_FAILED; }
+   g_h_ema_h4 = iMA(_Symbol, PERIOD_H4, 200, 0, MODE_EMA, PRICE_CLOSE); g_h_atr_h4 = iATR(_Symbol, PERIOD_H4, 14); g_h_atr_m15 = iATR(_Symbol, PERIOD_M15, 14);
+   if(g_h_ema_h4 == INVALID_HANDLE || g_h_atr_h4 == INVALID_HANDLE || g_h_atr_m15 == INVALID_HANDLE) { LogCSV("M0", "init", "abortado", 0, 0, "Falha handles"); return INIT_FAILED; }
+   ArrayInitialize(g_sl_hora, 0); ArrayInitialize(g_tp_hora, 0); ArrayInitialize(g_sl_faixa, 0); ArrayInitialize(g_tp_faixa, 0);
+   LogSwapInfo();
+   string modo_txt = InpDryRun ? "DryRun" : (InpEnableRealTrading ? "RealTrading" : "RealDesabilitado");
+   LogCSV("M0", "init", "modo=" + modo_txt, 0, 0, "InpDryRun=" + (InpDryRun ? "true" : "false") + " InpEnableRealTrading=" + (InpEnableRealTrading ? "true" : "false"));
+
+   int r = InitPersistence(); if(r != INIT_SUCCEEDED) return r;
+   if(g_state.modo_dryrun && g_state.sim_balance <= 0.0) { g_state.sim_balance = AccountInfoDouble(ACCOUNT_BALANCE); g_state.sim_equity = g_state.sim_balance; }
+
+   if(StringLen(g_state.sim_owner_instance_id) == 0 || g_state.sim_owner_instance_id == g_my_instance_id)
+   {
+      if(LockAcquire())
+      {
+         if(StringLen(g_state.sim_owner_instance_id) == 0)
+         {
+            g_state.sim_owner_instance_id = g_my_instance_id;
+            LogCSV("M9", "dono_simulacao", "eleito", 0, 0, "instance=" + g_my_instance_id);
+            SaveState();
+         }
+         LockRelease();
+      }
+      else LogCSV("M9", "dono_simulacao", "nao_elegivel", 0, 0, "instance=" + g_my_instance_id + " lock_indisponivel");
+   }
+
+   RedrawOpenTrades(); LockEnsureExists();
+   Module8Evaluate(EquityFloatingForRisk(), EquityClosedForRisk());
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   if(g_persist_enabled && (g_pico_dirty || g_save_pending)) SaveState();
+   LockRelease();
+
+   if(g_res_fechados > 0)
+   {
+      double pct = 100.0 * (double)g_res_cruzados / (double)g_res_fechados;
+      LogCSV("M10", "resumo", "info", 0, 0, "fechados=" + IntegerToString(g_res_fechados) + " cruzaram_dia=" + IntegerToString(g_res_cruzados) + " pct_cruzam=" + DoubleToString(pct, 1) + " bruto=" + DoubleToString(g_res_bruto, 2) + " swap=" + DoubleToString(g_res_swap, 2) + " liquido=" + DoubleToString(g_res_bruto + g_res_swap, 2));
+   }
+
+   long passaram = g_sw_avaliadas - g_sw_bloqueadas;
+   double custo_medio = (g_sw_avaliadas > 0) ? g_sw_custo_sum / (double)g_sw_avaliadas : 0.0;
+   LogCSV("M10", "resumo_filtro_swap", "info", 0, 0, "avaliadas=" + IntegerToString(g_sw_avaliadas) + " bloqueadas=" + IntegerToString(g_sw_bloqueadas) + " passaram=" + IntegerToString(passaram) + " custo_noite_medio=" + DoubleToString(custo_medio, 2) + " filtro=" + (InpSwapFilter ? "on" : "off"));
+
+   SombraResumo();
+
+   string nomes[3]; nomes[0] = "madrugada"; nomes[1] = "londres"; nomes[2] = "ny_tarde";
+   for(int f = 0; f < 3; f++)
+   {
+      int tot = g_sl_faixa[f] + g_tp_faixa[f]; double pct_sl = (tot > 0) ? 100.0 * g_sl_faixa[f] / tot : 0.0;
+      LogCSV("M10", "stops_faixa", "info", 0, 0, "faixa=" + nomes[f] + " sl=" + IntegerToString(g_sl_faixa[f]) + " tp=" + IntegerToString(g_tp_faixa[f]) + " pct_sl=" + DoubleToString(pct_sl, 1));
+   }
+   for(int h = 0; h < 24; h++)
+   {
+      int tot = g_sl_hora[h] + g_tp_hora[h]; if(tot == 0) continue;
+      double pct_sl = 100.0 * g_sl_hora[h] / tot;
+      LogCSV("M10", "stops_hora", "info", 0, 0, "hora=" + IntegerToString(h) + " sl=" + IntegerToString(g_sl_hora[h]) + " tp=" + IntegerToString(g_tp_hora[h]) + " pct_sl=" + DoubleToString(pct_sl, 1));
+   }
+
+   IndicatorRelease(g_h_ema_h4); IndicatorRelease(g_h_atr_h4); IndicatorRelease(g_h_atr_m15);
+   LogCSV("M0", "deinit", "encerrado", 0, 0, "reason=" + IntegerToString(reason));
+}
+
+void OnTick()
+{
+   if(!g_persist_enabled) return;
+
+   // 1. Modulo 8 sobre equity
+   Module8Evaluate(EquityFloatingForRisk(), EquityClosedForRisk());
+
+   // 2. Reset diario
+   if(ApplyDailyReset(g_state)) SaveState();
+
+   // Throttle do pico (P4)
+   if((TimeCurrent() - g_last_save_time) >= PICO_SAVE_SEC) SaveState();   // pico pendente OU heartbeat (8.2.5)
+
+   // 3. Simulacao (so o dono)
+   bool is_owner = (g_state.sim_owner_instance_id == g_my_instance_id);
+   if(is_owner) CheckSimulatedTrades();
+
+   // Sombras acompanhadas a cada tick
+   CheckShadows();
+
+   // Analise somente em novo candle M15
+   static datetime ultimo_candle = 0;
+   datetime candle_atual = iTime(_Symbol, PERIOD_M15, 0);
+   if(candle_atual == ultimo_candle) return;
+   ultimo_candle = candle_atual;
+
+   ENUM_TREND trend = CheckContext();
+   if(trend == TREND_RANGE) return;
+
+   // 4. Analise SEMPRE
+   AnalysisResult res = CheckPriceAction(trend);
+
+   // 5. Sombra SEMPRE (antes de qualquer bloqueio ou limite)
+   int sombra_n = 0;
+   if(res.has_shadow) { RegisterShadow(res.sh_tipo, res.sh_entry, res.sh_sl, res.sh_atr); sombra_n = 1; }
+
+   // 6. Checks da ENTRADA
+   if(g_state.block_trading)
+   {
+      if(res.signal != SIGNAL_NONE || sombra_n > 0)
+         LogCSV("M0", "on_tick", "bloqueado", 0, 0, "motivo=" + g_state.motivo_bloqueio + " sombra_registrada=" + IntegerToString(sombra_n));
+      return;
+   }
+
+   if(g_state.trades_hoje >= InpMaxTradesPerDay)
+   {
+      if(res.signal != SIGNAL_NONE)
+         LogCSV("M0", "limite_diario", "atingido", 0, 0, "trades_hoje=" + IntegerToString(g_state.trades_hoje) + " sombra_registrada=" + IntegerToString(sombra_n));
+      return;
+   }
+
+   if(res.signal == SIGNAL_NONE) return;
+
+   // 7. Entrada
+   if(!is_owner)
+   {
+      LogCSV("M0", "on_tick", "ignorado", 0, 0, "Nao sou o dono da simulacao. instance=" + g_my_instance_id);
+      return;
+   }
+   ExecuteTrade(res);
+}
+//+------------------------------------------------------------------+

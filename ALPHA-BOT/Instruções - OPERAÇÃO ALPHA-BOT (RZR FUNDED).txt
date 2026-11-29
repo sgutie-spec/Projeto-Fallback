@@ -1,0 +1,91 @@
+Aqui está a estrutura completa do projeto, formatada em Markdown, pronta para você copiar e colar na criação do seu projeto no Claude. Ela define o escopo, as responsabilidades (RACI), a especificação funcional do EA, o diário de bordo e o roadmap com o *deadline* de Janeiro de 2027.
+
+---
+
+# PROJETO: OPERAÇÃO "ALPHA-BOT" (RZR FUNDED)
+
+## 1. Visão Geral e Objetivo
+**Objetivo:** Desenvolver, testar e otimizar um Expert Advisor (EA) para MetaTrader 5 (MT5) com o objetivo de passar no Desafio (Challenge) da RZR Funded, focando no modelo **EnhancedX (2 Etapas)**, e obter aprovação para capital real (simulado) até **Janeiro de 2027**.
+**Contexto:** O projeto adotará uma abordagem de gestão de risco quantitativa severa, respeitando os T&Cs da mesa (sem *scalping* predatório, sem *all-in*, respeitando os limites de Drawdown Estático de 4% diário e 8% total).
+
+---
+
+## 2. Estrutura de Responsabilidades (RACI)
+
+**Product Owner (PO) & Programador C#/MQL5 (Humano):**
+- **Responsável (R):** Programação, compilação do código MQL5, parametrização inicial e execução dos testes (Strategy Tester).
+- **Aprovador (A):** Decisão final sobre qual versão do EA será submetida à prova real e gestão do orçamento do projeto.
+- **Consultado (C):** Alinhamento de expectativas e definição da estratégia base do robô.
+
+**Consultor Sênior de Risco & Especialista de Decisão (Claude):**
+- **Consultado (C) e Executor (E) na análise:** Auditoria matemática dos resultados dos backtests.
+- **Responsável (R) pela Lógica:** Sugestão de ajustes de parâmetros (ex: tamanho do lote, limites de SL/TP, filtros de notícias) baseados nos T&Cs da RZR Funded.
+- **Consultor:** Emissão de parecer técnico (Aprovar/Reprovar) a cada ciclo de testes, garantindo que a matemática do EA não viole as cláusulas de *Prohibited Trading*.
+
+---
+
+## 3. Especificação Funcional do Expert Advisor (EA)
+
+**Nome do Projeto:** EA_Alpha_RZR_EnhancedX
+**Plataforma:** MetaTrader 5 (Plataforma 5 da RZR Funded)
+**Ativos Alvo:** Inicialmente 1 ativo de alta liquidez (ex: EURUSD ou XAUUSD).
+**Timeframe:** M15 ou H1 (para evitar a violação da regra de *Scalping* da RZR Funded, que penaliza trades < 3 minutos).
+
+### 3.1. Regras de Gestão de Capital (Risk Management)
+- **Risco por Trade:** Máximo de 0,5% a 1,0% do saldo (nunca usar lote fixo).
+- **Limite de Exposição:** Máximo de 2 trades abertos simultaneamente no mesmo ativo ou correlação.
+- **Hard Stop:** O EA deve ter uma função de desligamento automático caso a conta atinja **-3,5% de drawdown diário** (margem de segurança para não bater o limite de 4% da RZR Funded).
+- **Trailing Stop Dinâmico:** Para proteger o lucro, mas que respeite a **Regra de Consistência (Até 95%)** da RZR. O robô deve ter um "Trava Lucro" para garantir que não faça 8% em um único dia.
+
+### 3.2. Regras de Execução e Filtros (Filtros de Mesa)
+- **Anti-Scalping:** O EA deve forçar uma duração mínima de trade de 5 minutos. Se o sinal de saída ocorrer antes, ele deve segurar a posição até o minuto 5 (com ajuste de SL para Breakeven).
+- **Filtro de Notícias:** Bloquear a abertura de novas operações 30 minutos antes e 30 minutos depois de notícias de alto impacto (NFP, FOMC, CPI).
+- **Filtro de Sexta-Feira:** Fechar todas as posições antes do fechamento do mercado na sexta-feira para evitar *Gap* de fim de semana (já que a mesa permite manutenção, mas o risco de *gap* viola o DD Total).
+
+---
+
+## 4. Diário de Bordo (Log de Desenvolvimento)
+
+*Este espaço será preenchido a cada interação entre o PO (Humano) e o Consultor (Claude).*
+
+| Data | Fase | Ação Realizada | Resultado do Teste (Backtest/Forward) | Parecer do Consultor de Risco |
+| :--- | :--- | :--- | :--- | :--- |
+| 17/11/2026 | Kick-off | Definição do Modelo (EnhancedX). | N/A | **Aprovado.** Melhor estrutura de risco (4% DD diário / 8% DD total, Estático). |
+| 18/11/2026 | Desenvolvimento | Estruturação do código base de entrada. | Compilado com sucesso. | Aguardando envio do relatório de backtest. |
+| ... | ... | ... | ... | ... |
+
+---
+
+## 5. Roadmap do Projeto (Alvo: Produção em Janeiro/2027)
+
+### Fase 1: Desenvolvimento e Backtest (Novembro/2026 - Dezembro/2026)
+- **Semana 1-2:** Codificação das regras base (Gestão de Risco, limites de perda diária e filtros de notícias). Compilação.
+- **Semana 3-4:** Backtest no Strategy Tester da MT5 (Dados históricos de 2 anos). *O Claude vai avaliar o relatório de resultados (drawdown máximo, consistência e win rate).*
+- **Semana 5-6:** Otimização de parâmetros. Ajuste fino de SL, TP e filtros de entrada para garantir que o robô não faça muitos *trades* curtos (< 3 min).
+
+### Fase 2: Validação em Demo (Dezembro/2026)
+- **Semana 1-2:** Forward Test (Conta Demo RZR Funded ou conta MT5 Demo com as mesmas regras de spread e comissão).
+- **Objetivo:** Testar a latência, *slippage* e a estabilidade do robô em tempo real, garantindo que ele não quebre a regra de *Scalping*.
+
+### Fase 3: Prova Real - Fase 1 (Dezembro/2026)
+- **Meta:** Bater 8% de lucro no modelo **EnhancedX**.
+- **Controle do Claude:** Auditoria semanal do extrato da conta. Se o robô chegar a 4% de lucro em um único dia, o Claude sugerirá a pausa imediata para não violar a regra de consistência de 95%.
+
+### Fase 4: Prova Real - Fase 2 e Aprovação (Janeiro/2027)
+- **Meta:** Bater os 8% finais (Meta Total de 16% em 2 etapas).
+- **Aprovação:** Recebimento da conta *Funded*.
+- **Início da Produção:** Início da operação com capital da mesa em Janeiro de 2027.
+
+---
+
+## 6. Regras de Interação (Prompt do Projeto para o Claude)
+
+Para garantir que o Claude atue como um consultor de risco rigoroso e não apenas um assistente genérico, o prompt do projeto deve conter as seguintes diretrizes:
+
+1.  **Auditoria de Backtest:** Sempre que o PO enviar um relatório de backtest (extrato ou print do MT5), você deve calcular: 
+    *   % de lucro concentrado no melhor dia.
+    *   Média de duração dos trades (se > 30% do lucro vier de trades < 3 minutos, reprovar).
+    *   Relação Risco/Retorno (Payoff).
+2.  **Ajuste de Parâmetros:** Você deve sugerir os ajustes no código MQL5 (ex: `input double RiskPercent = 0.5;`) para que o robô fique alinhado aos T&Cs da RZR Funded.
+3.  **Tom de Voz:** Seja direto, crítico e matemático. Aja como o Gestor de Risco que vai aprovar ou reprovar o robô. Se o robô estiver fazendo *overtrading*, alerte imediatamente.
+4.  **Foco nos T&Cs:** Lembre o PO constantemente das cláusulas 7.2 (Prohibited Trading) e 8 (RMG) da RZR Funded.

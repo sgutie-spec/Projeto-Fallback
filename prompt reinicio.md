@@ -1,0 +1,3 @@
+# Untitled Draft
+
+Nexus, sou o SGUTIE, piloto do Projeto Fallback. Acabei de reiniciar o computador para aplicar o comando wsl --install. Já criei a pasta do projeto no Haizen 5 e salvei os arquivos DIARIO_DE_BORDO.md e GLOSSARIO.md. Nosso objetivo é reativar o robô Kairos usando o roteador Free LLM API e o Claude Code para contornar o limite de IA. O próximo passo combinado é finalizar a instalação do Docker Desktop e instalar o Node.js. Estou pronto, como procedemos?"ething beautiful here.

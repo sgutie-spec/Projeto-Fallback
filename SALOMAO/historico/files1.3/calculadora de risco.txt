@@ -1,0 +1,1046 @@
+//+------------------------------------------------------------------+
+//| CALCULADORARISCO.mq5
+//| Versão 2.02                                               |
+//| Stop (linha de referência). TRADE envia 3 pernas (1x, 2x, runner)|
+//| com SL e TP no servidor. ZERAR fecha as posições do magic.        |
+//| Limites de risco são ALERTAS|
+//| . Atenção: envia ordens reais. Teste em demo.   |
+//+------------------------------------------------------------------+
+#property copyright "Projeto @SGUTIE"
+#property description "Calculadora de risco com stop em linha, DIN, trailing e saídas."
+#property description "TRADE AUTO só com STOP DIN. Gatilho de rompimento e gap limitado."
+#property description "ZERAR e stop do dia só fecham posições deste magic."
+#property version   "2.02"
+
+#include <Trade\Trade.mqh>
+#include "RiscoComum.mqh"
+
+//--- risco e lote
+input double Risco_Botao_1      = 0.25;  // risco por operação no botão 1, em % do saldo da conta (ex.: 0,25 = 0,25% do saldo)
+input double Risco_Botao_2      = 0.5;  // risco por operação no botão 2, em % do saldo da conta
+//--- alertas
+input double Risco_Total_Pct    = 1;  // alerta de risco aberto somado, em % do saldo; 0 = sem alerta
+//--- custos no cálculo de lote (item 7). Padrão 0 = desligado
+input double Comissao_Por_Lote   = 0;  // comissão ida e volta por lote, na moeda da conta (0 = desligado). Reduz o lote para manter o risco real
+input int    Slippage_Pontos     = 0;  // folga, em pontos, somada à distância do stop no cálculo do lote (0 = desligado)
+input double Meta_Gain_Pct      = 2;  // meta de ganho do dia, em % do saldo inicial do dia; 0 = sem meta
+input double Stop_Dia_Pct       = 1;  // stop do dia, em % do saldo inicial: perda do dia + risco aberto. Ao atingir, fecha as posições deste robô (uma vez por dia)
+input double Alerta_Stop_Pct    = 70;  // aviso quando o uso do stop do dia passar deste percentual
+input double Limite_Mesa_Pct    = 4;  // limite da mesa, em % do saldo inicial: avisa antes do TRADE se o stop ultrapassar este limite
+input double Tolerancia_Preco_Pct = 10;  // avisa se o preço executado se afastar do stop além deste percentual da distância planejada
+//--- pernas
+input int    Saida1_Pct         = 50;  // saída 1x: percentual do lote
+input int    Saida2_Pct         = 25;  // saída 2x: percentual do lote. O restante, depois das saídas, vira runner sem alvo fixo
+input double Saida1_R           = 1.0;  // TP da saída 1x, em múltiplos de R (R = distância entre a entrada e o stop)
+input double Saida2_R           = 2.0;  // TP da saída 2x, em múltiplos de R
+input int    Runner_Min         = 2;  // unidades mínimas para o runner existir
+//--- execução
+input ulong  Magic_Ordens       = 20255;  // número que identifica as posições da Régua (obrigatório, diferente de 0). ZERAR e stop do dia só fecham posições com este magic
+input bool   Confirmar          = true;  // pede confirmação antes de enviar cada TRADE
+input int    Seguir_Ticks       = 10;  // modo DIN: ticks abaixo da mínima (compra) ou acima da máxima (venda) para o stop acompanhar o candle (0 = desligado)
+//--- rompimento em dois candles no TRADE AUTO (item gatilho)
+input int    Gatilho_Ticks      = 10;  // ticks além da máxima/mínima do candle 1 para confirmar o rompimento (candle 2)
+input double Gap_Max_Fracao     = 1.0; // gap máximo além do gatilho, em fração do tamanho do candle 1 (0 = só entra no nível exato)
+input bool   Mostrar_Trade_Auto  = true;  // mostra o botão TRADE AUTO no painel
+input int    Trava_Trade_Seg    = 2;  // intervalo mínimo, em segundos, entre dois TRADEs (evita envio duplicado)
+input int    Desvio_Pontos      = 30;  // desvio máximo aceito na execução, em pontos (proteção contra mudança de preço no envio)
+//--- filtro de spread
+input int    Spread_Max_Pontos  = 0;  // limite FIXO de spread em pontos (0 = desligado). Pode ser usado junto com Spread_Pct_ATR
+int h_atr_spread = INVALID_HANDLE;   // handle do ATR para o limite de spread
+//--- limite de spread em % do ATR (padrão 0 = desligado)
+input double Spread_Pct_ATR      = 0;   // spread máximo em % do ATR do candle 1 (ex.: 50 = no máximo 50% do ATR). 0 = desligado
+input int    Spread_ATR_Periodo  = 14;  // período do ATR usado no limite de spread
+//--- painel
+input int    Pos_X              = 10;  // posição horizontal do painel, em pixels a partir da esquerda do gráfico
+input int    Pos_Y              = 30;  // posição vertical do painel, em pixels a partir do topo do gráfico
+//--- estatísticas no gráfico (item 13)
+input bool   Estat_Mostrar     = true; // mostra no gráfico: operações de hoje e da janela, expectância em R, drawdown e legenda
+input int    Estat_Janela_Dias = 30;   // janela das estatísticas, em dias corridos
+input int    Estat_Pos_Y       = 10;   // distância, em pixels, da borda inferior do gráfico ao bloco de estatísticas
+//--- notícias (2.02): alerta no painel; automáticos não entram na janela
+input int    Noticias_Grau_Minimo = 3;   // grau que alerta/bloqueia: 0 = desligado, 1 = baixa e acima, 2 = moderada e acima, 3 = só alta
+input int    Noticias_Janela_Min  = 10;  // minutos antes e depois do evento
+input int    Alerta_Pos_Y         = 110; // posição vertical do alerta de notícia, em pixels a partir do topo
+input string Hora_Reset        = "17:00"; // virada do dia, em horário de Brasília (HH:MM). Zera saldo inicial, limites, stop/meta e estatísticas de hoje
+
+//--- objetos
+const string LINE_NAME  = "REF_LINHA";
+const string BTN_LINHA  = "STG_BTN_LINHA";
+const string BTN_TRADE  = "STG_BTN_TRADE";
+const string BTN_ZERAR  = "STG_BTN_ZERAR";
+const string LBL_PREFIX = "STG_LBL_";
+const string GV_TN      = "STG_TN";
+const int    N_LINES    = 9;
+
+CTrade trade;
+string g_msg = "";
+
+//+------------------------------------------------------------------+
+//| Filtro de spread: não opera se (ask - bid) em pontos passar do    |
+//| limite Spread_Max_Pontos (0 = desligado)                         |
+//+------------------------------------------------------------------+
+bool SpreadOk()
+{
+   return SpreadOkCom(h_atr_spread, Spread_Pct_ATR, Spread_Max_Pontos, g_msg);
+}
+int g_sel_lote = 1;
+int      g_dir_linha = 0;      // +1 compra, -1 venda, 0 = ainda não definido
+bool     g_seguindo  = false;  // stop acompanha o candle
+datetime g_ultimo_bar = 0;
+bool     g_auto      = false;  // TRADE AUTO ligado
+datetime g_auto_bar  = 0;      // último candle analisado pelo TRADE AUTO
+int      h_mme9      = INVALID_HANDLE;
+int      h_mma20     = INVALID_HANDLE;
+const string BTN_AUTO = "STG_BTN_AUTO";
+bool     g_parado    = false;  // stop parou porque o candle fechou do outro lado
+double   g_lp_parado = 0.0;
+int      g_modo_stop = 0;      // 0 = OFF, 1 = ON (parada), 2 = DIN (acompanha o candle)
+ulong    g_ultimo_trade_ms = 0;          // 1 = Risco_Botao_1, 2 = Risco_Botao_2
+const string BTN_LOTE_A = "STG_BTN_LOTE_A";
+const string BTN_LOTE_B = "STG_BTN_LOTE_B";
+
+//+------------------------------------------------------------------+
+
+//+------------------------------------------------------------------+
+//| Risco (% do saldo) do botão selecionado. Fonte única para lote,    |
+//| painel e botões.                                                   |
+//+------------------------------------------------------------------+
+double RiscoAtual()
+{
+   return (g_sel_lote == 2) ? Risco_Botao_2 : Risco_Botao_1;
+}
+
+//+------------------------------------------------------------------+
+//| Valor, na moeda da conta, de 1 unidade de preço por 1 lote         |
+//+------------------------------------------------------------------+
+double ValorUnidadePorLote()
+{
+   // Lucro/prejuízo, na moeda da conta, de 1 unidade de preço por 1 lote.
+   // Usa o próprio MT5 (OrderCalcProfit), que já considera o contrato e a conversão de moeda.
+   double px = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(px <= 0.0) return 0.0;
+   double lucro = 0.0;
+   if(!OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, px, px + 1.0, lucro))
+      return 0.0;
+   return MathAbs(lucro);
+}
+
+//+------------------------------------------------------------------+
+bool LineExists()  { return ObjectFind(0, LINE_NAME) >= 0; }
+double LinePrice() { return ObjectGetDouble(0, LINE_NAME, OBJPROP_PRICE); }
+
+//+------------------------------------------------------------------+
+//| Pernas: retorna 1x, 2x e runner em unidades de passo              |
+//+------------------------------------------------------------------+
+void SplitLegs(const long n, long &p1, long &p2, long &rr)
+{
+   p1 = (long)MathFloor(n * Saida1_Pct / 100.0);
+   p2 = (long)MathFloor(n * Saida2_Pct / 100.0);
+   if(p1 == 0) { p1 = n; p2 = 0; rr = 0; return; }
+   rr = n - p1 - p2;
+   if(p2 == 0) { p1 += rr; rr = 0; return; }
+   if(rr < Runner_Min) { p2 += rr; rr = 0; }
+}
+
+//+------------------------------------------------------------------+
+//| Lote total pela distância até a linha|
+//+------------------------------------------------------------------+
+bool CalcLote(const ENUM_ORDER_TYPE tipo, const double price, const double line,
+              double &lote, string &info)
+{
+   double D = MathAbs(price - line) + Slippage_Pontos * _Point;   // item 7: folga de slippage
+   double vu = ValorUnidadePorLote();
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double minv = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double maxv = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step <= 0.0) step = minv;
+   if(D <= 0.0 || vu <= 0.0) { info = "distância ou valor por ponto inválido"; return false; }
+
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double risco_moeda = balance * RiscoAtual() / 100.0;
+   double lote_risco = risco_moeda / (D * vu + Comissao_Por_Lote);
+   lote = lote_risco;
+
+
+   lote = MathFloor(lote / step) * step;
+   lote = NormalizeDouble(lote, 2);
+   if(lote > maxv) lote = maxv;
+   if(lote < minv)
+   {
+      info = "lote " + DoubleToString(lote, 2) + " abaixo do mínimo " + DoubleToString(minv, 2);
+      return false;
+   }
+   if(info == "") info = "pelo risco";
+   return true;
+}
+
+//+------------------------------------------------------------------+
+//| Soma de risco aberto das posições deste EA                |
+//+------------------------------------------------------------------+
+void Exposicao(double &risco_total, int &sem_stop, int &n)
+{
+   risco_total = 0.0; sem_stop = 0; n = 0;
+   double vu = ValorUnidadePorLote();
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(Magic_Ordens != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) != Magic_Ordens) continue;
+      n++;
+      double sl = PositionGetDouble(POSITION_SL);
+      if(sl <= 0.0) { sem_stop++; continue; }
+      double dist = MathAbs(PositionGetDouble(POSITION_PRICE_OPEN) - sl);
+      risco_total += dist * PositionGetDouble(POSITION_VOLUME) * vu;
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Resultado do dia: equity − saldo inicial do dia (inclui flutuante) |
+//+------------------------------------------------------------------+
+double DayStartBalance()
+{
+   string k = "STG_DAY_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + DiaContabil(TimeCurrent(), Hora_Reset);
+   if(!GlobalVariableCheck(k))
+      GlobalVariableSet(k, AccountInfoDouble(ACCOUNT_BALANCE));
+   return GlobalVariableGet(k);
+}
+
+//+------------------------------------------------------------------+
+void StyleButton(const string name, const string text, const int x, const int y,
+                 const int w, const int h, const color bg)
+{
+   if(ObjectFind(0, name) < 0) ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrSilver);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 7);
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_STATE, false);
+}
+
+//+------------------------------------------------------------------+
+void SetLabel(const int idx, const string text, const color clr)
+{
+   string name = LBL_PREFIX + IntegerToString(idx);
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, Pos_X + 105);
+      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, Pos_Y + idx * 12);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 7);
+      ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   }
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+}
+
+//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Cores de texto conforme o tema do gráfico (claro ou escuro)        |
+//+------------------------------------------------------------------+
+color CorTexto()
+{
+   return (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
+}
+
+color CorDestaque()
+{
+   color fundo = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   int r = fundo & 0xFF, g = (fundo >> 8) & 0xFF, b = (fundo >> 16) & 0xFF;
+   bool fundo_claro = (r + g + b) > 382;
+   return fundo_claro ? clrDarkGoldenrod : clrYellow;
+}
+
+void SetLabelLado(const string texto, const color clr)
+{
+   string name = "STG_LBL_1L";
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, Pos_X + 105);
+      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, Pos_Y + 12);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 7);
+      ObjectSetString(0, name, OBJPROP_FONT, "Arial Bold");
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   }
+   ObjectSetString(0, name, OBJPROP_TEXT, texto);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+}
+
+void SetLabelStop(const string texto, const color clr)
+{
+   string name = "STG_LBL_1S";
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_XDISTANCE, Pos_X + 105 + 66);
+      ObjectSetInteger(0, name, OBJPROP_YDISTANCE, Pos_Y + 12);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 7);
+      ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   }
+   ObjectSetString(0, name, OBJPROP_TEXT, texto);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+}
+
+void Painel()
+{
+   string sym = _Symbol;
+   double dia_ini = DayStartBalance();
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double resultado_dia = equity - dia_ini;
+
+   double risco; int sem_stop, n;
+   Exposicao(risco, sem_stop, n);
+
+   // linha 0: título
+   SetLabel(0, "Régua v2.02 · " + sym + " · risco operação " +
+            DoubleToString(RiscoAtual(), 2) + "%", CorTexto());
+
+   // linha 1: stop (linha de referência)
+   if(!LineExists())
+      { SetLabelLado(" ", CorTexto()); SetLabelStop("Stop: não criado (clique STOP)", CorTexto()); }
+   else
+   {
+      double lp = LinePrice();
+      double ask = SymbolInfoDouble(sym, SYMBOL_ASK), bid = SymbolInfoDouble(sym, SYMBOL_BID);
+      string lado = (lp < bid) ? "COMPRA" : ((lp > ask) ? "VENDA" : "CRUZADA");
+      double dist_pts = MathAbs((lp < bid ? bid : ask) - lp) / _Point;
+      SetLabelLado(lado, (lado == "CRUZADA") ? clrOrange : CorDestaque());
+      SetLabelStop("Stop " + DoubleToString(lp, _Digits) + " · " +
+                   DoubleToString(dist_pts, 0) + " pts", CorTexto());
+   }
+
+   // linha 2: lote calculado pelas pernas
+   if(LineExists())
+   {
+      double lp = LinePrice();
+      double ask = SymbolInfoDouble(sym, SYMBOL_ASK), bid = SymbolInfoDouble(sym, SYMBOL_BID);
+      bool compra = (lp < bid);
+      bool venda  = (lp > ask);
+      if(compra || venda)
+      {
+         ENUM_ORDER_TYPE t = compra ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+         double price = compra ? ask : bid;
+         double lote = 0.0; string info = "";
+         if(CalcLote(t, price, lp, lote, info))
+         {
+            double step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+            long n_units = (long)MathRound(lote / step);
+            long p1, p2, rr;
+            SplitLegs(n_units, p1, p2, rr);
+            SetLabel(2, "Lote " + DoubleToString(lote, 2) + " · 1x " + DoubleToString(p1 * step, 2) +
+                     " · 2x " + DoubleToString(p2 * step, 2) + " · runner " + DoubleToString(rr * step, 2), CorTexto());
+         }
+         else
+            SetLabel(2, "Lote: " + info, clrOrange);
+      }
+      else
+         SetLabel(2, "Lote: aguardando stop fora do preço", CorTexto());
+   }
+   else
+      SetLabel(2, " ", CorTexto());
+
+   // linha 3: posições e risco aberto
+   double pct_risco = (AccountInfoDouble(ACCOUNT_BALANCE) > 0) ? risco / AccountInfoDouble(ACCOUNT_BALANCE) * 100.0 : 0.0;
+   bool alerta_risco = (Risco_Total_Pct > 0 && pct_risco > Risco_Total_Pct);
+   SetLabel(3, "Posições: " + IntegerToString(n) + " · risco aberto " + DoubleToString(risco, 0) +
+            " (" + DoubleToString(pct_risco, 2) + "%)" + (alerta_risco ? " · ALERTA" : ""),
+            alerta_risco ? clrOrange : CorTexto());
+
+   // linhas 4 e 5: stop e meta do dia com progresso
+   double meta_usd = dia_ini * Meta_Gain_Pct / 100.0;
+   double stop_usd = dia_ini * Stop_Dia_Pct / 100.0;
+   double perda_dia = (resultado_dia < 0.0) ? -resultado_dia : 0.0;
+   double uso_usd = perda_dia + risco;
+   double meta_pct = (meta_usd > 0.0) ? resultado_dia / meta_usd * 100.0 : 0.0;
+   double uso_pct = (stop_usd > 0.0) ? uso_usd / stop_usd * 100.0 : 0.0;
+
+   color cmeta = CorTexto();
+   if(meta_pct >= 100.0) cmeta = clrLime;
+   color cstop = CorTexto();
+   if(uso_pct >= Alerta_Stop_Pct) cstop = clrOrange;
+   if(uso_pct >= 100.0) cstop = clrRed;
+
+   SetLabel(4, "Stop " + DoubleToString(Stop_Dia_Pct, 1) + "%: " + DoubleToString(uso_pct, 0) +
+            "% (" + DoubleToString(uso_usd, 0) + " de " + DoubleToString(stop_usd, 0) + " USD)", cstop);
+   SetLabel(5, "Meta +" + DoubleToString(Meta_Gain_Pct, 1) + "%: " + DoubleToString(meta_pct, 0) +
+            "% (" + DoubleToString(resultado_dia, 0) + " de " + DoubleToString(meta_usd, 0) + " USD)", cmeta);
+
+   // linha 6: aviso de sem stop
+   if(sem_stop > 0)
+      SetLabel(6, "ATENÇÃO: " + IntegerToString(sem_stop) + " posição(ões) sem stop", clrOrange);
+   else
+      SetLabel(6, " ", CorTexto());
+
+   // linha 7: última mensagem
+   SetLabel(7, g_msg == "" ? " " : g_msg, clrOrange);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+void DrawButtons()
+{
+   int x = Pos_X;
+   StyleButton(BTN_LOTE_A, DoubleToString(Risco_Botao_1, 2) + "%", x, Pos_Y, 48, 18, (g_sel_lote == 1) ? clrSeaGreen : clrDarkSlateGray);
+   StyleButton(BTN_LOTE_B, DoubleToString(Risco_Botao_2, 2) + "%", x + 51, Pos_Y, 48, 18, (g_sel_lote == 2) ? clrSeaGreen : clrDarkSlateGray);
+   StyleButton(BTN_LINHA, "STOP OFF", x, Pos_Y + 20, 99, 18, clrFireBrick);
+   StyleButton(BTN_TRADE, "TRADE", x, Pos_Y + 40, 99, 18, clrRoyalBlue);
+   StyleButton(BTN_ZERAR, "ZERAR", x, Pos_Y + 60, 99, 18, clrMaroon);
+   if(Mostrar_Trade_Auto)
+      StyleButton(BTN_AUTO, "TRADE AUTO", x, Pos_Y + 80, 99, 18, g_auto ? clrDarkGreen : clrDarkSlateGray);
+   else
+      ObjectDelete(0, BTN_AUTO);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Stop acompanha o candle: a cada candle novo do gráfico atual,     |
+//| compra sobe até (mínima − Seguir_Ticks), venda desce até          |
+//| (máxima + Seguir_Ticks). Só anda a favor. Para se o candle fechar |
+//| do outro lado. Posições abertas não são alteradas.                |
+//+------------------------------------------------------------------+
+void SeguirLinha()
+{
+   if(Seguir_Ticks <= 0 || !LineExists() || g_modo_stop != 2) return;
+
+   datetime bar = iTime(_Symbol, _Period, 0);
+   if(bar == g_ultimo_bar) return;
+   g_ultimo_bar = bar;
+
+   double lp  = LinePrice();
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ts  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+
+   // direção reavaliada a cada candle, pela posição atual da linha
+   int dir_now = 0;
+   if(lp < bid)      dir_now = +1;
+   else if(lp > ask) dir_now = -1;
+
+   if(dir_now == 0)
+   {
+      g_dir_linha = 0; g_seguindo = false;
+      g_msg = "Stop DIN: posicione a linha do lado do preço.";
+      return;
+   }
+
+   // parado por candle fechado do outro lado: só volta se você mover a linha
+   if(g_parado)
+   {
+      if(ts > 0.0 && MathAbs(lp - g_lp_parado) < ts) return;
+      g_parado = false;
+   }
+
+   g_dir_linha = dir_now;
+   g_seguindo  = true;
+
+   double close1 = iClose(_Symbol, _Period, 1);
+   double high1  = iHigh(_Symbol, _Period, 1);
+   double low1   = iLow(_Symbol, _Period, 1);
+   if(ts <= 0.0 || close1 <= 0.0) return;
+
+   if(g_dir_linha == +1)
+   {
+      if(close1 < lp)
+      {
+         g_parado = true; g_lp_parado = lp; g_seguindo = false;
+         g_msg = "Stop parou: candle fechou abaixo do stop (compra).";
+         return;
+      }
+      double cand = RoundTick(low1 - Seguir_Ticks * ts);
+      if(cand > lp) { ObjectSetDouble(0, LINE_NAME, OBJPROP_PRICE, cand); g_msg = "Stop ajustado para " + DoubleToString(cand, _Digits) + " (candle)."; }
+   }
+   else
+   {
+      if(close1 > lp)
+      {
+         g_parado = true; g_lp_parado = lp; g_seguindo = false;
+         g_msg = "Stop parou: candle fechou acima do stop (venda).";
+         return;
+      }
+      double cand = RoundTick(high1 + Seguir_Ticks * ts);
+      if(cand < lp) { ObjectSetDouble(0, LINE_NAME, OBJPROP_PRICE, cand); g_msg = "Stop ajustado para " + DoubleToString(cand, _Digits) + " (candle)."; }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Define a direção do stop a partir da posição da linha e do preço   |
+//+------------------------------------------------------------------+
+void DefinirDirecaoStop()
+{
+   g_dir_linha = 0; g_seguindo = false;
+   if(!LineExists()) return;
+   double lp  = LinePrice();
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(lp < bid)      { g_dir_linha = +1; g_seguindo = true; }
+   else if(lp > ask) { g_dir_linha = -1; g_seguindo = true; }
+}
+
+//+------------------------------------------------------------------+
+//| Atualiza o texto e a cor do botão conforme o modo                  |
+//+------------------------------------------------------------------+
+void AtualizaBotaoStop()
+{
+   string txt = (g_modo_stop == 1) ? "STOP ON" : (g_modo_stop == 2) ? "STOP DIN" : "STOP OFF";
+   color bg   = (g_modo_stop == 1) ? clrDarkGreen : (g_modo_stop == 2) ? clrGold : clrFireBrick;
+   color fg   = (g_modo_stop == 2) ? clrBlack : clrWhite;
+   if(ObjectFind(0, BTN_LINHA) < 0) return;
+   ObjectSetString(0, BTN_LINHA, OBJPROP_TEXT, txt);
+   ObjectSetInteger(0, BTN_LINHA, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, BTN_LINHA, OBJPROP_COLOR, fg);
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| Ciclo do botão STOP: OFF -> ON -> DIN -> OFF                       |
+//+------------------------------------------------------------------+
+void CicloStop()
+{
+   if(g_modo_stop == 0)
+   {
+      double mid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      ObjectCreate(0, LINE_NAME, OBJ_HLINE, 0, 0, mid);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_COLOR, clrYellow);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_WIDTH, 1);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_SELECTABLE, true);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_SELECTED, false);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_BACK, false);
+      ObjectSetInteger(0, LINE_NAME, OBJPROP_ZORDER, 100);
+      g_ultimo_bar = 0;
+      g_parado = false;
+      g_modo_stop = 1;
+      g_dir_linha = 0; g_seguindo = false;
+      g_msg = "Stop ON: arraste a linha. Clique de novo para DIN.";
+   }
+   else if(g_modo_stop == 1)
+   {
+      g_modo_stop = 2;
+      g_ultimo_bar = 0;
+      g_parado = false;
+      DefinirDirecaoStop();
+      g_msg = g_seguindo ? "Stop DIN: acompanha o candle." : "Stop DIN: posicione a linha do lado do preço.";
+   }
+   else
+   {
+      ObjectDelete(0, LINE_NAME);
+      g_modo_stop = 0;
+      g_dir_linha = 0; g_seguindo = false;
+      g_msg = "Stop OFF.";
+   }
+   AtualizaBotaoStop();
+}
+
+//+------------------------------------------------------------------+
+//| Número sequencial da operação, persistente                         |
+//+------------------------------------------------------------------+
+int NextTradeNumber()
+{
+   double v = GlobalVariableCheck(GV_TN) ? GlobalVariableGet(GV_TN) : 0.0;
+   v += 1.0;
+   GlobalVariableSet(GV_TN, v);
+   return (int)v;
+}
+
+//+------------------------------------------------------------------+
+void ExecuteTrade(const bool automatico = false)
+{
+   if(!SpreadOk()) return;
+   if(!LineExists()) { g_msg = "TRADE: crie o stop primeiro (STOP)."; return; }
+
+   double lp = LinePrice();
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+
+   ENUM_ORDER_TYPE tipo;
+   double price;
+   if(lp < bid)      { tipo = ORDER_TYPE_BUY;  price = ask; }
+   else if(lp > ask) { tipo = ORDER_TYPE_SELL; price = bid; }
+   else { g_msg = "TRADE recusado: preço cruzou a linha."; return; }
+
+   double D = MathAbs(price - lp);
+   long stops_lvl = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   if(D / _Point < (double)stops_lvl)
+   { g_msg = "TRADE recusado: stop perto demais (mínimo " + IntegerToString((int)stops_lvl) + " pts)."; return; }
+
+   string alertas = "";
+
+   double lote = 0.0; string info = "";
+   if(!CalcLote(tipo, price, lp, lote, info)) { g_msg = "TRADE recusado: " + info; return; }
+   { string mm = ""; if(!MargemOk(tipo, lote, price, mm)) { g_msg = mm; Print(mm); LogLinha("CALCULADORARISCO", "BLOQUEIO", "", 0, 0, 0, EMPTY_VALUE, mm); return; } }
+
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   long n_units = (long)MathRound(lote / step);
+   long p1, p2, rr;
+   SplitLegs(n_units, p1, p2, rr);
+
+   // exposição após o TRADE
+   double vu = ValorUnidadePorLote();
+   double risco_novo = D * lote * vu;
+   double risco_atual; int sem, n;
+   Exposicao(risco_atual, sem, n);
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(Risco_Total_Pct > 0 && (risco_atual + risco_novo) / bal * 100.0 > Risco_Total_Pct)
+      alertas += "Risco total passaria de " + DoubleToString(Risco_Total_Pct, 1) + "%.\n";
+   double cap = AccountInfoDouble(ACCOUNT_EQUITY);
+   double dia_ini = DayStartBalance();
+   double pct_dia = (dia_ini > 0.0) ? (cap - dia_ini) / dia_ini * 100.0 : 0.0;
+   double stop_usd = dia_ini * Stop_Dia_Pct / 100.0;
+   double perda_dia = (cap < dia_ini) ? (dia_ini - cap) : 0.0;
+   double uso_novo = perda_dia + risco_atual + risco_novo;
+   double pct_uso = (stop_usd > 0.0) ? uso_novo / stop_usd * 100.0 : 0.0;
+   if(stop_usd > 0.0 && pct_uso >= Alerta_Stop_Pct)
+      alertas += "Esta operação leva o stop do dia a " + DoubleToString(pct_uso, 0) +
+                 "% (alerta em " + DoubleToString(Alerta_Stop_Pct, 0) + "%).\n";
+   double pior_pct = (dia_ini > 0.0) ? (cap - dia_ini - risco_novo) / dia_ini * 100.0 : 0.0;
+   if(Limite_Mesa_Pct > 0 && pior_pct <= -Limite_Mesa_Pct)
+      alertas += "ATENÇÃO: se o stop for atingido, o dia passa do limite da mesa (-" +
+                 DoubleToString(Limite_Mesa_Pct, 1) + "%).\n";
+   if(Meta_Gain_Pct > 0 && (cap - dia_ini) / dia_ini * 100.0 >= Meta_Gain_Pct)
+      alertas += "Meta de ganho do dia já atingida.\n";
+
+   string lado = (tipo == ORDER_TYPE_BUY) ? "COMPRA" : "VENDA";
+   if(Confirmar && !automatico)
+   {
+      string msg = lado + " " + DoubleToString(lote, 2) + " em " + _Symbol + "\n" +
+                   "Pernas: 1x " + DoubleToString(p1 * step, 2) + " · 2x " + DoubleToString(p2 * step, 2) +
+                   " · runner " + DoubleToString(rr * step, 2) + "\n" +
+                   "Stop: " + DoubleToString(lp, _Digits) + " · risco ~" + DoubleToString(risco_novo, 0) + "\n\n" +
+                   (alertas == "" ? "Sem alertas." : "ALERTAS:\n" + alertas);
+      if(MessageBox(msg, "Confirmar TRADE", MB_YESNO | MB_ICONQUESTION) != IDYES)
+      { g_msg = "TRADE cancelado pelo usuário."; return; }
+   }
+
+   int tn = NextTradeNumber();
+   datetime inicio_envio = TimeCurrent();   // item 6: só mexe em posições abertas neste envio
+   trade.SetExpertMagicNumber(Magic_Ordens);
+   trade.SetDeviationInPoints(Desvio_Pontos);
+
+   long pernas[3]; pernas[0] = p1; pernas[1] = p2; pernas[2] = rr;
+   string nomes[3]; nomes[0] = "1x"; nomes[1] = "2x"; nomes[2] = "R";
+   int enviadas = 0;
+   string falhas = "";
+
+   for(int i = 0; i < 3; i++)
+   {
+      if(pernas[i] <= 0) continue;
+      double v = pernas[i] * step;
+      string cmt = "T" + IntegerToString(tn) + "-" + nomes[i];
+      bool ok = (tipo == ORDER_TYPE_BUY) ? trade.Buy(v, _Symbol, 0.0, lp, 0.0, cmt)
+                                         : trade.Sell(v, _Symbol, 0.0, lp, 0.0, cmt);
+      if(ok) enviadas++;
+      else falhas += nomes[i] + " (" + IntegerToString((int)trade.ResultRetcode()) + ") ";
+   }
+
+   // ajuste de TP pelo preço real de execução
+   for(int i = 0; i < PositionsTotal(); i++)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != Magic_Ordens) continue;
+      string c = PositionGetString(POSITION_COMMENT);
+      string pref = "T" + IntegerToString(tn) + "-";
+      if(StringFind(c, pref) != 0) continue;
+      if((datetime)PositionGetInteger(POSITION_TIME) < inicio_envio) continue;
+
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double R = MathAbs(open - lp);
+      GlobalVariableSet("RR_STG_" + IntegerToString((long)t), R);   // item 12: R inicial da posição
+      { bool _c = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+        LogLinha("CALCULADORARISCO", "ENTRADA", _c ? "COMPRA" : "VENDA", open, _c ? open - R : open + R,
+                 PositionGetDouble(POSITION_VOLUME), EMPTY_VALUE,
+                 "posicao=" + IntegerToString((long)t) + " perna=" + PositionGetString(POSITION_COMMENT)); }
+      double tp = 0.0;
+      if(StringFind(c, "-1x") > 0) tp = (tipo == ORDER_TYPE_BUY) ? open + Saida1_R * R : open - Saida1_R * R;
+      if(StringFind(c, "-2x") > 0) tp = (tipo == ORDER_TYPE_BUY) ? open + Saida2_R * R : open - Saida2_R * R;
+      if(tp > 0.0) AjustaTP(trade, t, lp, RoundTick(tp));
+
+      if(MathAbs(open - price) / D * 100.0 > Tolerancia_Preco_Pct)
+         alertas += "Execução em " + DoubleToString(open, _Digits) + " (esperado " + DoubleToString(price, _Digits) + ").\n";
+   }
+
+   g_msg = "T" + IntegerToString(tn) + " enviada: " + IntegerToString(enviadas) + " perna(s)" +
+           (falhas != "" ? " · FALHOU: " + falhas : "") +
+           (alertas != "" ? " · alerta: ver painel" : "");
+   if(alertas != "") Alert("T" + IntegerToString(tn) + " alertas:\n" + alertas);
+}
+
+//+------------------------------------------------------------------+
+void ExecuteZerar()
+{
+   ulong tk[]; int n = 0; double total = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != Magic_Ordens) continue;
+      ArrayResize(tk, n + 1); tk[n] = t; n++;
+      total += PositionGetDouble(POSITION_VOLUME);
+   }
+   if(n == 0) { g_msg = "ZERAR: nada aberto."; return; }
+
+   if(Confirmar)
+   {
+      string msg = "ZERAR: fechar " + IntegerToString(n) + " posição(ões) de " + _Symbol +
+                   " (volume " + DoubleToString(total, 2) + ")?\nOrdens pendentes não serão canceladas.";
+      if(MessageBox(msg, "Confirmar ZERAR", MB_YESNO | MB_ICONWARNING) != IDYES)
+      { g_msg = "ZERAR cancelado."; return; }
+   }
+
+   trade.SetDeviationInPoints(Desvio_Pontos);
+   int ok = 0;
+   for(int i = 0; i < n; i++)
+      if(trade.PositionClose(tk[i], (ulong)Desvio_Pontos)) ok++;
+   g_msg = "ZERAR: " + IntegerToString(ok) + " de " + IntegerToString(n) + " fechada(s).";
+}
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   h_atr_spread = iATR(_Symbol, _Period, Spread_ATR_Periodo);
+   if(!HoraResetValida(Hora_Reset)) { Alert("Hora_Reset deve estar no formato HH:MM (ex.: 17:00)."); return(INIT_PARAMETERS_INCORRECT); }
+   Print(TextoHorarios(Hora_Reset));
+   Print("CALCULADORARISCO 2.02 · RiscoComum ", RISCO_COMUM_VERSAO);
+   if(Magic_Ordens == 0)
+   { Alert("Régua bloqueada: defina Magic_Ordens diferente de 0 (magic próprio da Régua)."); return(INIT_PARAMETERS_INCORRECT); }
+   string motivo_conta = "";
+   if(!ContaCompativel(motivo_conta)) { Alert(motivo_conta); Print(motivo_conta); return(INIT_FAILED); }
+   trade.SetTypeFillingBySymbol(_Symbol);   // item 4: modo de preenchimento aceito pelo símbolo
+   h_mme9  = iMA(_Symbol, _Period, 9, 0, MODE_EMA, PRICE_CLOSE);
+   h_mma20 = iMA(_Symbol, _Period, 20, 0, MODE_SMA, PRICE_CLOSE);
+   if(h_mme9 == INVALID_HANDLE || h_mma20 == INVALID_HANDLE)
+   {
+      Print("Régua: falha ao criar as médias.");
+      return(INIT_FAILED);
+   }
+   g_auto = false;   // sempre desligado ao iniciar
+   g_sel_lote = 1;
+   ObjectDelete(0, LINE_NAME);   // começa sempre em STOP OFF
+   g_modo_stop = 0;
+   AvisoInicio("CALCULADORARISCO", Magic_Ordens, "STOP OFF, TRADE AUTO desligado, sem linha", "STG_EST", Pos_X, Estat_Pos_Y + 84, g_msg);
+   DrawButtons();
+   Painel();
+   EventSetTimer(1);
+   return(INIT_SUCCEEDED);
+}
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   if(h_atr_spread != INVALID_HANDLE) IndicatorRelease(h_atr_spread);
+   ApagaEstatisticas("STG_EST");
+   ApagaAlertaNoticia("STG_NOT");
+   if(h_mme9 != INVALID_HANDLE)  IndicatorRelease(h_mme9);
+   if(h_mma20 != INVALID_HANDLE) IndicatorRelease(h_mma20);
+   ObjectDelete(0, BTN_AUTO);
+   EventKillTimer();
+   ObjectDelete(0, "STG_LBL_1L");
+   ObjectDelete(0, "STG_LBL_1S");
+   ObjectDelete(0, BTN_LOTE_A);
+   ObjectDelete(0, BTN_LOTE_B);
+   ObjectDelete(0, BTN_LINHA);
+   ObjectDelete(0, BTN_TRADE);
+   ObjectDelete(0, BTN_ZERAR);
+   for(int i = 0; i < N_LINES; i++) ObjectDelete(0, LBL_PREFIX + IntegerToString(i));
+   // a linha de referência permanece no gráfico
+}
+
+//+------------------------------------------------------------------+
+void TentaTrade(const bool automatico);
+
+//+------------------------------------------------------------------+
+//| Verdadeiro se há qualquer posição aberta no símbolo do gráfico     |
+//| (manual ou de outro magic)                                         |
+//+------------------------------------------------------------------+
+bool PosicaoAbertaNoSimbolo()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      if(PositionGetTicket(i) == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) == Magic_Ordens) return true;
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| Verdadeiro se o stop do dia ou a meta do dia já foi atingida      |
+//+------------------------------------------------------------------+
+bool LimiteDiaAtingido()
+{
+   double ini = DayStartBalance();
+   if(ini <= 0.0) return false;
+   double res = AccountInfoDouble(ACCOUNT_EQUITY) - ini;
+   double risco_ab = 0.0; int sem = 0, qtd = 0;
+   Exposicao(risco_ab, sem, qtd);
+   double uso = ((res < 0.0) ? -res : 0.0) + risco_ab;
+   if(Stop_Dia_Pct > 0.0 && uso >= ini * Stop_Dia_Pct / 100.0)
+   { g_msg = "TRADE AUTO bloqueado: stop do dia atingido."; LogLinha("CALCULADORARISCO", "BLOQUEIO", "", 0, 0, 0, EMPTY_VALUE, g_msg); return true; }
+   if(Meta_Gain_Pct > 0.0 && res >= ini * Meta_Gain_Pct / 100.0)
+   { g_msg = "TRADE AUTO bloqueado: meta do dia atingida."; LogLinha("CALCULADORARISCO", "BLOQUEIO", "", 0, 0, 0, EMPTY_VALUE, g_msg); return true; }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+//| TRADE AUTO: a cada candle fechado, com STOP DIN ativo e linha do  |
+//| lado certo, verifica MME9 x MMA20 e as máximas/mínimas dos        |
+//| dois últimos candles. Se as regras se cumprirem, move o stop para |
+//| a mínima (compra) ou máxima (venda) do candle e envia o TRADE.    |
+//+------------------------------------------------------------------+
+// ---- Regra em dois candles no TRADE AUTO (item gatilho) ----
+// Candle 1 (fechado) habilita e guarda máxima/mínima. Candle 2 (em formação) dispara o rompimento por tick.
+int      ga_dir   = 0;       // +1 compra armada, -1 venda armada, 0 nenhum
+double   ga_h1    = 0.0;     // máxima do candle 1
+double   ga_l1    = 0.0;     // mínima do candle 1
+datetime ga_bar   = 0;       // abertura do candle 2 (onde o sinal vale)
+bool     ga_feito = false;   // já disparou ou abortou neste candle 2
+
+void VerificaGatilhoAuto()
+{
+   if(ga_dir == 0 || ga_feito) return;
+   if(!g_auto || g_modo_stop != 2 || !LineExists() || g_parado) return;
+   if(iTime(_Symbol, _Period, 0) != ga_bar) return;   // só vale no candle 2
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ts  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(ts <= 0.0) return;
+   double trig = Gatilho_Ticks * ts;
+   double tam  = ga_h1 - ga_l1;
+   string nmsg = "";
+   if(NoticiaBloqueia(Noticias_Janela_Min, nmsg)) { ga_feito = true; g_msg = nmsg; LogLinha("CALCULADORARISCO", "BLOQUEIO", "", 0, 0, 0, EMPTY_VALUE, nmsg); return; }
+
+   if(ga_dir < 0)
+   {
+      double nivel = ga_l1 - trig;
+      if(bid <= nivel)
+      {
+         ga_feito = true;
+         double gap = nivel - bid;
+         if(gap > Gap_Max_Fracao * tam)
+         { g_msg = "TRADE AUTO venda não enviada: gap acima do limite. Aguardando próximo candle."; return; }
+         if(PosicaoAbertaNoSimbolo()) return;
+         if(LimiteDiaAtingido()) return;
+         double novo = RoundTick(ga_h1 + Seguir_Ticks * ts);
+         if(novo <= ask) return;
+         ObjectSetDouble(0, LINE_NAME, OBJPROP_PRICE, novo);
+         g_msg = "TRADE AUTO venda: stop em " + DoubleToString(novo, _Digits) + ".";
+         TentaTrade(true);
+      }
+      else if(bid >= ga_h1 + trig)
+      {
+         ga_feito = true;
+         g_msg = "TRADE AUTO venda abortada: máxima rompida antes da mínima. Aguardando próximo candle.";
+      }
+   }
+   else
+   {
+      double nivel = ga_h1 + trig;
+      if(ask >= nivel)
+      {
+         ga_feito = true;
+         double gap = ask - nivel;
+         if(gap > Gap_Max_Fracao * tam)
+         { g_msg = "TRADE AUTO compra não enviada: gap acima do limite. Aguardando próximo candle."; return; }
+         if(PosicaoAbertaNoSimbolo()) return;
+         if(LimiteDiaAtingido()) return;
+         double novo = RoundTick(ga_l1 - Seguir_Ticks * ts);
+         if(novo >= bid) return;
+         ObjectSetDouble(0, LINE_NAME, OBJPROP_PRICE, novo);
+         g_msg = "TRADE AUTO compra: stop em " + DoubleToString(novo, _Digits) + ".";
+         TentaTrade(true);
+      }
+      else if(ask <= ga_l1 - trig)
+      {
+         ga_feito = true;
+         g_msg = "TRADE AUTO compra abortada: mínima rompida antes da máxima. Aguardando próximo candle.";
+      }
+   }
+}
+
+void CheckAuto()
+{
+   if(!g_auto || g_modo_stop != 2 || !LineExists() || g_parado) return;
+   datetime bar = iTime(_Symbol, _Period, 0);
+   if(bar == g_auto_bar) return;
+   g_auto_bar = bar;
+   ga_dir = 0;   // novo candle: reavalia o sinal do candle 1
+
+   // só uma posição por ativo: enquanto houver qualquer posição, não entra
+   if(PosicaoAbertaNoSimbolo())
+   {
+      g_msg = "TRADE AUTO aguardando: já há posição aberta em " + _Symbol + ".";
+      return;
+   }
+
+   double m9_1 = 0.0, m20_1 = 0.0, m9_2 = 0.0, m20_2 = 0.0;
+   double buf[];
+   ArraySetAsSeries(buf, true);
+   if(CopyBuffer(h_mme9, 0, 1, 1, buf) < 1) return; m9_1 = buf[0];
+   if(CopyBuffer(h_mma20, 0, 1, 1, buf) < 1) return; m20_1 = buf[0];
+   double high1 = iHigh(_Symbol, _Period, 1), high2 = iHigh(_Symbol, _Period, 2);
+   double low1  = iLow(_Symbol, _Period, 1),  low2  = iLow(_Symbol, _Period, 2);
+   double lp  = LinePrice();
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double ts  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+
+   // Candle 1 habilita o sinal; o disparo é feito em VerificaGatilhoAuto() no candle 2
+   string nmsg = "";
+   if(NoticiaBloqueia(Noticias_Janela_Min, nmsg)) { ga_dir = 0; g_msg = nmsg; return; }
+   if(lp < bid && m9_1 > m20_1 && high1 > high2) ga_dir = 1;
+   else if(lp > ask && m9_1 < m20_1 && low1 < low2) ga_dir = -1;
+   else { ga_dir = 0; return; }
+
+   ga_h1 = high1; ga_l1 = low1; ga_bar = bar; ga_feito = false;
+   if(ga_dir > 0)
+      g_msg = "TRADE AUTO compra armada: rompe " + DoubleToString(high1, _Digits) + " (+" + IntegerToString(Gatilho_Ticks) + " ticks).";
+   else
+      g_msg = "TRADE AUTO venda armada: rompe " + DoubleToString(low1, _Digits) + " (-" + IntegerToString(Gatilho_Ticks) + " ticks).";
+}
+
+//+------------------------------------------------------------------+
+//| Envio com trava de tempo entre TRADEs (manual ou automático)      |
+//+------------------------------------------------------------------+
+void TentaTrade(const bool automatico)
+{
+   if(!SpreadOk()) return;
+   ulong agora = GetTickCount64();
+   if(g_ultimo_trade_ms != 0 && agora - g_ultimo_trade_ms < (ulong)Trava_Trade_Seg * 1000)
+   { g_msg = "TRADE bloqueado: aguarde " + IntegerToString(Trava_Trade_Seg) + " s entre entradas."; return; }
+   g_ultimo_trade_ms = agora;
+   ExecuteTrade(automatico);
+}
+
+//+------------------------------------------------------------------+
+//| Fecha todas as posições do símbolo (filtro de magic igual ao ZERAR)|
+//+------------------------------------------------------------------+
+void FecharTodasAuto(const string motivo)
+{
+   ulong tk[]; int n = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != Magic_Ordens) continue;
+      ArrayResize(tk, n + 1); tk[n] = t; n++;
+   }
+   trade.SetDeviationInPoints(Desvio_Pontos);
+   for(int i = 0; i < n; i++)
+      trade.PositionClose(tk[i], (ulong)Desvio_Pontos);
+   if(n > 0) g_msg = "Fechado automaticamente (" + motivo + "): " + IntegerToString(n) + " posição(ões).";
+}
+
+//+------------------------------------------------------------------+
+//| Stop do dia ou meta do dia atingidos: fecha tudo, uma vez por dia |
+//+------------------------------------------------------------------+
+void VerificaFechamentoDia()
+{
+   double ini = DayStartBalance();
+   if(ini <= 0.0) return;
+   double res = AccountInfoDouble(ACCOUNT_EQUITY) - ini;
+   double risco_ab = 0.0; int sem = 0, qtd = 0;
+   Exposicao(risco_ab, sem, qtd);
+   double uso = ((res < 0.0) ? -res : 0.0) + risco_ab;
+   string dia = DiaContabil(TimeCurrent(), Hora_Reset);
+
+   if(Stop_Dia_Pct > 0.0 && uso >= ini * Stop_Dia_Pct / 100.0)
+   {
+      string k = "STG_FECHA_STOP_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + dia;
+      if(!GlobalVariableCheck(k)) { GlobalVariableSet(k, 1.0); FecharTodasAuto("stop do dia atingido"); }
+   }
+   if(Meta_Gain_Pct > 0.0 && res >= ini * Meta_Gain_Pct / 100.0)
+   {
+      string k = "STG_FECHA_META_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + "_" + dia;
+      if(!GlobalVariableCheck(k)) { GlobalVariableSet(k, 1.0); FecharTodasAuto("meta do dia atingida"); }
+   }
+}
+
+void OnTick()  { VerificaFechamentoDia(); SeguirLinha(); VerificaGatilhoAuto(); CheckAuto(); Painel(); }
+void OnTimer() { AtualizaEstatisticas(Magic_Ordens, "STG", Estat_Janela_Dias, "STG_EST", Pos_X, Estat_Pos_Y, "Legenda: T45-1x = operação 45, parcial 1x", Estat_Mostrar, Hora_Reset); RegistraFechamentos("CALCULADORARISCO", "STG", Magic_Ordens); AtualizaAlertaNoticia("STG_NOT", Pos_X, Alerta_Pos_Y, Noticias_Janela_Min, 2, Noticias_Grau_Minimo); VerificaFechamentoDia(); SeguirLinha(); VerificaGatilhoAuto(); CheckAuto(); Painel(); }
+
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_KEYDOWN && lparam == 'L') { CicloStop(); Painel(); return; }
+
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+
+   if(sparam == BTN_LOTE_A || sparam == BTN_LOTE_B)
+   {
+      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      g_sel_lote = (sparam == BTN_LOTE_A) ? 1 : 2;
+      DrawButtons();
+      Painel();
+      return;
+   }
+   if(sparam == BTN_LINHA)
+   {
+      ObjectSetInteger(0, BTN_LINHA, OBJPROP_STATE, false);
+      CicloStop();
+   }
+   else if(sparam == BTN_AUTO)
+   {
+      ObjectSetInteger(0, BTN_AUTO, OBJPROP_STATE, false);
+      if(g_auto)
+      {
+         g_auto = false;
+         g_msg = "TRADE AUTO desligado.";
+      }
+      else
+      {
+         string aviso = "ATENÇÃO: TRADE AUTO\n\n" +
+                        "Com STOP DIN ativo, o EA enviará ordens SEM confirmação quando:\n" +
+                        "• MME9 cruzar a MMA20 no sentido da operação, e\n" +
+                        "• o preço romper a máxima (ou mínima) do candle de referência, +/- Gatilho_Ticks.\n\n" +
+                        "O stop vai " + IntegerToString(Seguir_Ticks) + " ticks abaixo da mínima (compra) ou acima da máxima (venda).\n" +
+                        "Não envia se o stop ou a meta do dia já foram atingidos.\n\n" +
+                        "Deseja ativar?";
+         if(MessageBox(aviso, "Ativar TRADE AUTO", MB_YESNO | MB_ICONWARNING) == IDYES)
+         {
+            g_auto = true;
+            g_msg = "TRADE AUTO ligado.";
+         }
+         else
+            g_msg = "TRADE AUTO não ativado.";
+      }
+      DrawButtons();
+   }
+   else if(sparam == BTN_TRADE)
+   {
+      ObjectSetInteger(0, BTN_TRADE, OBJPROP_STATE, false);
+      ulong agora = GetTickCount64();
+      if(g_ultimo_trade_ms != 0 && agora - g_ultimo_trade_ms < (ulong)Trava_Trade_Seg * 1000)
+         g_msg = "TRADE bloqueado: aguarde " + IntegerToString(Trava_Trade_Seg) + " s entre entradas.";
+      else
+      {
+         g_ultimo_trade_ms = agora;
+         ExecuteTrade(false);
+      }
+   }
+   else if(sparam == BTN_ZERAR)
+   {
+      ObjectSetInteger(0, BTN_ZERAR, OBJPROP_STATE, false);
+      ExecuteZerar();
+   }
+   Painel();
+}
+//+------------------------------------------------------------------+
