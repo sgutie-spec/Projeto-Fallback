@@ -67,3 +67,22 @@ Construir e reativar um **robô de trading automatizado** (iniciando com o proje
 
 ---
 *Assinado: SGUTIE (Piloto) & NEXUS (Copiloto de IA).*
+
+## 🚀 Sessão 02: Fundação Concluída (Git & GitHub)
+
+**Data:** 29/11/2026
+**Status:** Ambiente Base 100% Concluído
+
+### O que foi feito nesta sessão:
+1. **Node.js:** Instalado e validado no terminal do VS Code (v26.13.1).
+2. **Git:** Instalado (v2.56.1) e configurado para usar o VS Code como editor padrão e a branch principal como `main`.
+3. **GitHub:** Conta criada (`sgutie-spec`) e repositório remoto configurado (`Projeto-Fallback`).
+4. **Versionamento Inicial:** O projeto local foi conectado à nuvem. O primeiro `git push` foi realizado com sucesso (93 arquivos enviados, incluindo as pastas SALOMAO e KAIROS).
+5. **Segurança:** Os arquivos do projeto (Diário, Glossário, códigos históricos) agora estão salvos e versionados no GitHub. A "Máquina do Tempo" está ativa.
+
+### Aprendizados:
+- O Git resolve o problema de perder arquivos ao renomear.
+- O VS Code integra perfeitamente o terminal com o controle de versão.
+
+### Próximo Passo:
+- Instalar o Free LLM API (O Cano Mágico) via comando `curl` no terminal.
