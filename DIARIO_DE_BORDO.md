@@ -86,3 +86,22 @@ Construir e reativar um **robô de trading automatizado** (iniciando com o proje
 
 ### Próximo Passo:
 - Instalar o Free LLM API (O Cano Mágico) via comando `curl` no terminal.
+
+## 🚀 Sessão 03: O Cano Mágico Está no Ar (FreeLLMAPI)
+
+**Data:** 29/11/2026
+**Status:** Ambiente de IA 100% Operacional
+
+### O que foi feito nesta sessão:
+1. **Instalação do FreeLLMAPI:** O roteador foi baixado e configurado via Docker no WSL (Ubuntu), rodando na porta `3001`.
+2. **Conta no Painel:** Criamos a conta de administrador local com o e-mail `samuca.gutierrez@gmail.com`.
+3. **Chaves de Provedores:** Adicionamos a chave gratuita do **Google AI Studio** e outros 8 provedores gratuitos.
+4. **Primeiro Teste:** O Playground foi testado com sucesso. A IA respondeu usando o modelo **Qwen3.8-27B** com **1 fallback** (prova de que o sistema de troca automática em caso de erro funcionou perfeitamente).
+
+### Aprendizados:
+- O Docker gerencia o roteador de forma isolada e eficiente.
+- O painel é acessível via `http://localhost:3001`.
+- O "Cano Mágico" já está abastecido com "frutinhas" grátis e pronto para uso.
+
+### Próximo Passo:
+- Instalar e conectar o **Claude Code** ao FreeLLMAPI para iniciar a programação do robô **Kairos**.
